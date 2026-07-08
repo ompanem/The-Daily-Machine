@@ -5,10 +5,27 @@ import type {
   IncrementResponse,
   InitResponse,
   OfficialRunResponse,
+  PlacePartRequest,
+  PlacePartResponse,
+  MachineStateResponse,
 } from '../../shared/api';
 import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { DEFAULT_SEED } from '../../shared/sim/constants';
+import { validatePlacement } from '../../shared/economy';
+import { isPlaceableType } from '../../shared/catalog';
+import type { PlacedPart } from '../../shared/placement';
+import { utcDayKey } from '../../shared/day';
+import {
+  buildMachineState,
+  commitPlacement,
+  getParts,
+  getPointsSpent,
+  getPortalCount,
+  getYesterdayPath,
+  nextPartId,
+  storeOfficialPath,
+} from '../core/machine';
 
 type ErrorResponse = {
   status: 'error';
@@ -130,6 +147,91 @@ api.get('/official-run', async (c) => {
     keyframes: result.keyframes,
   };
   await redis.set(key, JSON.stringify(run));
+  // Record the path so placement near it can be priced (proximity multiplier).
+  await storeOfficialPath(postId, utcDayKey(), result.keyframes);
 
   return c.json<OfficialRunResponse>({ ...run, cached: false });
+});
+
+/** Current shared machine + this user's remaining points + yesterday's path. */
+api.get('/machine-state', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
+  }
+  const day = utcDayKey();
+  const state = await buildMachineState(postId, day, userId ?? 'anonymous');
+  return c.json<MachineStateResponse>(state);
+});
+
+/** Validate and record a single part placement for the current user/day. */
+api.post('/place-part', async (c) => {
+  const { postId, userId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
+  }
+  if (!userId) {
+    return c.json<PlacePartResponse>(
+      { type: 'place-part', status: 'rejected', reason: 'you must be logged in to place parts' },
+      200
+    );
+  }
+
+  const body = await c.req.json<PlacePartRequest>();
+  const day = utcDayKey();
+
+  if (!isPlaceableType(body.type)) {
+    return c.json<PlacePartResponse>(
+      { type: 'place-part', status: 'rejected', reason: `unknown part type "${body.type}"` },
+      200
+    );
+  }
+  const partType = body.type;
+
+  const [existing, pointsSpent, portalCountToday, yesterdayPath] = await Promise.all([
+    getParts(postId, day),
+    getPointsSpent(postId, day, userId),
+    getPortalCount(postId, day, userId),
+    getYesterdayPath(postId, day),
+  ]);
+
+  const result = validatePlacement(body, {
+    existing,
+    yesterdayPath,
+    pointsSpent,
+    portalCountToday,
+  });
+
+  if (!result.ok) {
+    return c.json<PlacePartResponse>(
+      { type: 'place-part', status: 'rejected', reason: result.reason },
+      200
+    );
+  }
+
+  const username = (await reddit.getCurrentUsername()) ?? 'anonymous';
+  const id = await nextPartId(postId, day);
+  const placed: PlacedPart = {
+    id,
+    type: partType,
+    x: body.x,
+    y: body.y,
+    rotation: body.rotation,
+    authorUserId: userId,
+    authorUsername: username,
+    placedDay: day,
+    ...(body.x2 !== undefined ? { x2: body.x2 } : {}),
+    ...(body.y2 !== undefined ? { y2: body.y2 } : {}),
+  };
+
+  await commitPlacement(postId, day, placed, result.cost);
+  const state = await buildMachineState(postId, day, userId);
+
+  return c.json<PlacePartResponse>({
+    type: 'place-part',
+    status: 'ok',
+    placed,
+    cost: result.cost,
+    state,
+  });
 });

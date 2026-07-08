@@ -9,17 +9,33 @@ export type Vec2 = { x: number; y: number };
  */
 export type Keyframe = { t: number; x: number; y: number };
 
-export type PartKind = 'ramp' | 'bumper' | 'trampoline' | 'fan';
+export type PartKind =
+  | 'ramp'
+  | 'wall'
+  | 'bumper'
+  | 'trampoline'
+  | 'conveyor'
+  | 'glue'
+  | 'fan'
+  | 'balloon'
+  | 'magnet'
+  | 'portal'
+  | 'anvil';
 
 /**
- * A hardcoded machine part. Ramps/trampolines are angled boxes, bumpers are
- * circles, fans are rectangular force zones. All parts are static (they never
- * move under physics); the fan's effect is an explicit lateral force applied
- * to the marble while it is inside the zone.
+ * A part as the headless physics understands it (geometry + behavior). This is
+ * distinct from a user-placed part (see shared/placement.ts) — placed parts are
+ * converted into these before simulation.
+ *
+ * Solid parts (ramp/wall/trampoline/bumper/glue/conveyor) are static bodies.
+ * Zone parts (fan/balloon/magnet/portal) apply forces or teleports via math
+ * while the marble is inside them — no collision body. The anvil starts static
+ * and is released into a dynamic body when the marble passes beneath it.
  */
 export type Part =
+  // Solid angled boxes.
   | {
-      kind: 'ramp' | 'trampoline';
+      kind: 'ramp' | 'wall' | 'trampoline';
       x: number;
       y: number;
       width: number;
@@ -28,6 +44,7 @@ export type Part =
       angle: number;
       restitution: number;
     }
+  // Solid circle that bounces.
   | {
       kind: 'bumper';
       x: number;
@@ -35,14 +52,74 @@ export type Part =
       radius: number;
       restitution: number;
     }
+  // Solid box that kills the marble's momentum while it is in contact.
+  | {
+      kind: 'glue';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      angle: number;
+    }
+  // Solid box that imparts a surface velocity along its facing direction.
+  | {
+      kind: 'conveyor';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      angle: number;
+      /** tangential force applied while the marble rides the surface */
+      surfaceForce: number;
+    }
+  // Directional force zone (no collision).
   | {
       kind: 'fan';
       x: number;
       y: number;
       width: number;
       height: number;
-      /** lateral force (matter-js units) applied while the marble is inside */
+      angle: number;
+      /** force magnitude applied along the facing direction */
       force: number;
+    }
+  // Upward force zone that expires after contactLimitMs of cumulative contact.
+  | {
+      kind: 'balloon';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      /** upward force magnitude */
+      force: number;
+      contactLimitMs: number;
+    }
+  // Radial attraction zone (no collision).
+  | {
+      kind: 'magnet';
+      x: number;
+      y: number;
+      radius: number;
+      /** pull force magnitude toward the center */
+      strength: number;
+    }
+  // Paired teleport. Entering either endpoint moves the marble to the other.
+  | {
+      kind: 'portal';
+      x: number;
+      y: number;
+      x2: number;
+      y2: number;
+      radius: number;
+    }
+  // Heavy body, held static until the marble passes below, then dropped.
+  | {
+      kind: 'anvil';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      density: number;
     };
 
 export type Level = {

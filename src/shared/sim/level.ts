@@ -39,7 +39,7 @@ export const DEFAULT_PARTS: Part[] = [
   { kind: 'trampoline', x: 512, y: 1440, width: 220, height: 24, angle: 0, restitution: 1.5 },
 
   // --- fan (1): lateral force zone that nudges the marble toward the goal -
-  { kind: 'fan', x: 560, y: 1150, width: 260, height: 220, force: 0.0009 },
+  { kind: 'fan', x: 560, y: 1150, width: 260, height: 220, angle: 0, force: 0.0009 },
 ];
 
 export function buildDefaultLevel(): Level {

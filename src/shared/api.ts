@@ -24,6 +24,8 @@ export type DecrementResponse = {
 // sidestepping cross-platform floating-point non-determinism.
 
 import type { Keyframe, SimOutcome } from "./sim/types";
+import type { PlacedPart } from "./placement";
+import type { PathPoint } from "./economy";
 
 export type OfficialRunResponse = {
   type: "official-run";
@@ -37,3 +39,48 @@ export type OfficialRunResponse = {
   /** true if served from Redis, false if simulated fresh on this request. */
   cached: boolean;
 };
+
+// --- Part economy & placement -------------------------------------------
+
+/** Snapshot of the shared machine for the current UTC day. */
+export type MachineStateResponse = {
+  type: "machine-state";
+  postId: string;
+  day: string;
+  /** All parts placed on the board today (every user's). */
+  parts: PlacedPart[];
+  /** Placement points this user has left today (10 minus spent). */
+  remainingPoints: number;
+  dailyPoints: number;
+  /** How many portals THIS user has placed today (limit 1). */
+  portalsPlacedToday: number;
+  /** Yesterday's recorded marble path; near it, placement costs 1.5x. */
+  yesterdayPath: PathPoint[];
+};
+
+/** Body for POST /api/place-part. `x2`/`y2` are the portal exit endpoint. */
+export type PlacePartRequest = {
+  type: string;
+  x: number;
+  y: number;
+  rotation: number;
+  x2?: number;
+  y2?: number;
+};
+
+/** Success adds the placed part and returns the refreshed machine state. */
+export type PlacePartResponse =
+  | {
+      type: "place-part";
+      status: "ok";
+      /** The part that was just placed (with server-assigned id/author). */
+      placed: PlacedPart;
+      /** Points this placement cost (including any proximity multiplier). */
+      cost: number;
+      state: MachineStateResponse;
+    }
+  | {
+      type: "place-part";
+      status: "rejected";
+      reason: string;
+    };
