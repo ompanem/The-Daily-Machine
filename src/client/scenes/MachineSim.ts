@@ -1,6 +1,6 @@
 import { Scene } from 'phaser';
 import * as Phaser from 'phaser';
-import type { Keyframe, Part } from '../../shared/sim/types';
+import type { Keyframe, Part, SimOutcome } from '../../shared/sim/types';
 import {
   simulate,
   hashKeyframes,
@@ -15,302 +15,399 @@ import {
 } from '../../shared/sim';
 import { PART_CATALOG, PART_TYPES, type PlaceablePartType } from '../../shared/catalog';
 import { placedToSimParts, placedToSimPart, type PlacedPart } from '../../shared/placement';
-import {
-  validatePlacement,
-  placementPoints,
-  DAILY_POINTS,
-  PATH_PROXIMITY_DISTANCE,
-} from '../../shared/economy';
+import { validatePlacement, DAILY_POINTS } from '../../shared/economy';
 import type {
   MachineStateResponse,
   PlacePartRequest,
   PlacePartResponse,
 } from '../../shared/api';
+import { COLORS, CSS, GRID_MINOR, GRID_MAJOR } from '../render/theme';
+import { generateTextures, TEX } from '../render/textures';
+import { buildPartView, type PartView } from '../render/partViews';
 
-const PANEL_H = 212;
-const TOP_H = 58;
+const HUD_H = 46;
+const ACTION_H = 52;
+const TRAY_H = 96;
+const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
+const RUN_ZOOM = 1.4;
+
+// Tray sizing. Stride is tuned so ~4.5 cards show at 375px (the .5 is the peek).
+const CARD_W = 72;
+const CARD_H = 78;
+const CARD_STRIDE = 82;
+const TRAY_EDGE = 8; // left/right content padding
+const TRAY_FRICTION = 0.9; // momentum decay per frame
 
 type Ghost = {
   type: PlaceablePartType;
   x: number;
   y: number;
   rotation: number;
-  // portal exit endpoint + which endpoint we are currently placing
   x2?: number;
   y2?: number;
   portalStage: 'entry' | 'exit';
 };
 
-/**
- * The communal machine board + placement UI.
- *
- * - Fetches shared machine state (all players' parts, my remaining points,
- *   yesterday's path) from the server and renders it.
- * - Part tray: tap a part to select (greyed when unaffordable). A ghost follows
- *   your finger; rotate/confirm/cancel below. Cost updates live and shows the
- *   1.5x path-proximity surcharge.
- * - TEST RUN simulates locally (current parts + your pending ghost) so you can
- *   preview before committing — private, never stored.
- * - OFFICIAL RUN is always keyframe playback of the server-stored trajectory.
- */
-export class MachineSim extends Scene {
-  // world / layers
-  private world!: Phaser.GameObjects.Container;
-  private pathLayer!: Phaser.GameObjects.Graphics;
-  private partsLayer!: Phaser.GameObjects.Container;
-  private ghostLayer!: Phaser.GameObjects.Container;
-  private marble!: Phaser.GameObjects.Arc;
-  private worldScale = 1;
-  private offsetX = 0;
-  private offsetY = 0;
+type PlacedView = {
+  view: PartView;
+  type: PlaceablePartType;
+  x: number;
+  y: number;
+  x2?: number;
+  y2?: number;
+  footprint: number;
+  cooldown: number;
+  triggered: boolean;
+};
 
-  // playback (fixed-timestep accumulator)
+type Cam = { scale: number; ox: number; oy: number };
+
+export class MachineSim extends Scene {
+  // world + layers
+  private world!: Phaser.GameObjects.Container;
+  private partsLayer!: Phaser.GameObjects.Container;
+  private trailLayer!: Phaser.GameObjects.Container;
+  private ghostLayer!: Phaser.GameObjects.Container;
+  private fxLayer!: Phaser.GameObjects.Container;
+  private marble!: Phaser.GameObjects.Image;
+  private marbleShadow!: Phaser.GameObjects.Ellipse;
+  private marbleBaseScale = 1;
+  private goalGlow!: Phaser.GameObjects.Image;
+  private guide!: Phaser.GameObjects.Graphics;
+
+  // camera (manual pan/zoom of the world container)
+  private cam: Cam = { scale: 1, ox: 0, oy: 0 };
+  private fitScale = 1;
+  private boardTop = HUD_H;
+  private boardAreaH = 100;
+  private shakeX = 0;
+
+  // playback
   private keyframes: Keyframe[] = [];
   private frame = 0;
   private accumulator = 0;
   private playing = false;
+  private playOutcome: SimOutcome = 'timeout';
+  private trail: Phaser.GameObjects.Image[] = [];
+  private trailIdx = 0;
 
   // server state
   private state: MachineStateResponse | null = null;
+  private placedViews: PlacedView[] = [];
 
   // placement
   private selected: Ghost | null = null;
+  private ghostView: PartView | null = null;
+  /** While true the ghost tracks the pointer; a mouse click "drops" (locks) it. */
+  private ghostFollowing = false;
+
+  // input routing / tray scrolling
+  private trayDragging = false;
+  private trayMoved = false;
+  private trayStartPointerX = 0;
+  private trayStartContentX = 0;
+  private trayLastPointerX = 0;
+  private trayVel = 0;
+  private leftChevron!: Phaser.GameObjects.Container;
+  private rightChevron!: Phaser.GameObjects.Container;
 
   // ui
-  private pointsText!: Phaser.GameObjects.Text;
-  private statusText!: Phaser.GameObjects.Text;
-  private tray: Phaser.GameObjects.Container[] = [];
-  private placeBar!: Phaser.GameObjects.Container;
+  private toast!: Phaser.GameObjects.Text;
+  private pointsChipText!: Phaser.GameObjects.Text;
+  private dayChipText!: Phaser.GameObjects.Text;
+  private trayContent!: Phaser.GameObjects.Container;
+  private trayMask!: Phaser.GameObjects.Graphics;
+  private cards: Phaser.GameObjects.Container[] = [];
+  private placePanel!: Phaser.GameObjects.Container;
   private costText!: Phaser.GameObjects.Text;
-  private confirmBtn!: Phaser.GameObjects.Container;
-  private validityRing!: Phaser.GameObjects.Arc;
+  private confirmBtn!: Btn;
+  private testBtn!: Btn;
+  private officialBtn!: Btn;
+
+  // particles
+  private dust!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private confetti!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   constructor() {
     super('MachineSim');
   }
 
   create(): void {
-    this.cameras.main.setBackgroundColor(0x10131a);
+    this.cameras.main.setBackgroundColor(COLORS.bgDeep);
+    generateTextures(this);
 
     this.world = this.add.container(0, 0);
-    this.pathLayer = this.add.graphics();
+    this.setupBoard();
+
+    this.trailLayer = this.add.container(0, 0);
     this.partsLayer = this.add.container(0, 0);
     this.ghostLayer = this.add.container(0, 0);
-    const board = this.add
-      .rectangle(WORLD_WIDTH / 2, WORLD_HEIGHT / 2, WORLD_WIDTH, WORLD_HEIGHT, 0x0a0d13)
-      .setStrokeStyle(4, 0x2a3242);
-    const goal = this.add.circle(GOAL.x, GOAL.y, GOAL_RADIUS, 0xffd700, 0.18).setStrokeStyle(3, 0xffd700);
-    const spawn = this.add.circle(SPAWN.x, SPAWN.y, 8, 0xffffff, 0.7);
-    this.marble = this.add.circle(SPAWN.x, SPAWN.y, MARBLE_RADIUS, 0xffd700).setStrokeStyle(3, 0x7a5c00);
-    this.world.add([board, this.pathLayer, goal, spawn, this.partsLayer, this.ghostLayer, this.marble]);
+    this.fxLayer = this.add.container(0, 0);
+    this.guide = this.add.graphics();
 
-    this.validityRing = this.add.circle(0, 0, 10, 0xffffff, 0).setStrokeStyle(3, 0x2fd07a);
-    this.ghostLayer.add(this.validityRing);
+    this.marbleShadow = this.add.ellipse(SPAWN.x, SPAWN.y + MARBLE_RADIUS, MARBLE_RADIUS * 2.2, MARBLE_RADIUS * 0.9, 0x000000, 0.35);
+    this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
+    this.marbleBaseScale = this.marble.scaleY;
 
-    // HUD
-    this.pointsText = this.add
-      .text(12, 10, '', { fontFamily: 'monospace', fontSize: '15px', color: '#e8eefc' })
-      .setOrigin(0, 0);
-    this.statusText = this.add
-      .text(0, 34, '', { fontFamily: 'monospace', fontSize: '13px', color: '#8fb7ff' })
-      .setOrigin(0.5, 0);
+    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer]);
 
-    this.buildTray();
-    this.buildPlaceBar();
-    this.buildActionButtons();
+    for (let i = 0; i < 18; i++) {
+      const t = this.add.image(0, 0, TEX.marble).setVisible(false);
+      this.trail.push(t);
+      this.trailLayer.add(t);
+    }
+
+    this.dust = this.add.particles(0, 0, TEX.spark, { lifespan: 500, speed: { min: 20, max: 90 }, scale: { start: 0.6, end: 0 }, alpha: { start: 0.8, end: 0 }, tint: COLORS.brassLight, emitting: false });
+    this.confetti = this.add.particles(0, 0, TEX.spark, { lifespan: 1100, speedY: { min: -260, max: -120 }, speedX: { min: -160, max: 160 }, gravityY: 420, scale: { start: 0.8, end: 0.2 }, tint: [COLORS.green, COLORS.brass, COLORS.portalA, COLORS.portalB, COLORS.chalk], emitting: false });
+    this.world.add([this.dust, this.confetti]);
+
+    this.setupHud();
+    this.setupTray();
+    this.setupPlacePanel();
+    this.setupActionButtons();
 
     this.refreshLayout();
     this.scale.on('resize', () => this.refreshLayout());
 
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onBoardPointer(p, true));
-    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.onBoardPointer(p, false));
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onPointerDown(p));
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.onPointerMove(p));
+    this.input.on('pointerup', (p: Phaser.Input.Pointer) => this.onPointerUp(p));
+    this.input.on(
+      'wheel',
+      (_p: Phaser.Input.Pointer, _over: Phaser.GameObjects.GameObject[], dx: number, dy: number) =>
+        this.onWheel(dx, dy)
+    );
+    // Esc cancels placement (desktop).
+    this.input.keyboard?.on('keydown-ESC', () => {
+      if (this.selected) this.cancelPlacement();
+    });
 
     void this.loadState();
   }
 
-  // --- server state -------------------------------------------------------
+  // ======================================================================
+  // board
+  // ======================================================================
+
+  private setupBoard(): void {
+    const bg = this.add.rectangle(WORLD_WIDTH / 2, WORLD_HEIGHT / 2, WORLD_WIDTH, WORLD_HEIGHT, COLORS.bgBoard);
+
+    const grid = this.add.graphics();
+    grid.lineStyle(1, COLORS.gridMinor, 0.5);
+    for (let x = 0; x <= WORLD_WIDTH; x += GRID_MINOR) grid.lineBetween(x, 0, x, WORLD_HEIGHT);
+    for (let y = 0; y <= WORLD_HEIGHT; y += GRID_MINOR) grid.lineBetween(0, y, WORLD_WIDTH, y);
+    grid.lineStyle(1.5, COLORS.gridMajor, 0.6);
+    for (let x = 0; x <= WORLD_WIDTH; x += GRID_MAJOR) grid.lineBetween(x, 0, x, WORLD_HEIGHT);
+    for (let y = 0; y <= WORLD_HEIGHT; y += GRID_MAJOR) grid.lineBetween(0, y, WORLD_WIDTH, y);
+
+    // Riveted metal borders around the world edges.
+    const borders = this.add.graphics();
+    const t = 14;
+    borders.fillStyle(COLORS.steelDark, 1);
+    borders.fillRect(0, 0, WORLD_WIDTH, t);
+    borders.fillRect(0, WORLD_HEIGHT - t, WORLD_WIDTH, t);
+    borders.fillRect(0, 0, t, WORLD_HEIGHT);
+    borders.fillRect(WORLD_WIDTH - t, 0, t, WORLD_HEIGHT);
+    borders.fillStyle(COLORS.rivet, 0.9);
+    for (let x = 20; x < WORLD_WIDTH; x += 64) {
+      borders.fillCircle(x, t / 2, 2.5);
+      borders.fillCircle(x, WORLD_HEIGHT - t / 2, 2.5);
+    }
+    for (let y = 20; y < WORLD_HEIGHT; y += 64) {
+      borders.fillCircle(t / 2, y, 2.5);
+      borders.fillCircle(WORLD_WIDTH - t / 2, y, 2.5);
+    }
+
+    // Spawn chute: a small brass funnel above the release point.
+    const chute = this.add.graphics();
+    chute.fillStyle(COLORS.brass, 1);
+    chute.fillRect(SPAWN.x - 34, SPAWN.y - 46, 8, 44);
+    chute.fillRect(SPAWN.x + 18, SPAWN.y - 46, 8, 44);
+    chute.fillStyle(COLORS.brassDark, 1);
+    chute.fillRect(SPAWN.x - 34, SPAWN.y - 46, 60, 6);
+
+    // Goal basket: a glowing green bracket.
+    this.goalGlow = this.add.image(GOAL.x, GOAL.y, TEX.glowGreen).setDisplaySize(GOAL_RADIUS * 4, GOAL_RADIUS * 4);
+    const basket = this.add.graphics();
+    basket.lineStyle(6, COLORS.green, 1);
+    basket.beginPath();
+    basket.moveTo(GOAL.x - GOAL_RADIUS, GOAL.y - GOAL_RADIUS);
+    basket.lineTo(GOAL.x - GOAL_RADIUS, GOAL.y + GOAL_RADIUS);
+    basket.lineTo(GOAL.x + GOAL_RADIUS, GOAL.y + GOAL_RADIUS);
+    basket.lineTo(GOAL.x + GOAL_RADIUS, GOAL.y - GOAL_RADIUS);
+    basket.strokePath();
+    this.tweens.add({ targets: this.goalGlow, scale: this.goalGlow.scale * 1.15, alpha: 0.6, duration: 1100, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+
+    this.world.add([bg, grid, this.goalGlow, basket, chute, borders]);
+  }
+
+  // ======================================================================
+  // server state + rendering
+  // ======================================================================
 
   private async loadState(): Promise<void> {
     try {
       const res = await fetch('/api/machine-state');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       this.state = (await res.json()) as MachineStateResponse;
-      this.redrawParts();
-      this.redrawPath();
-      this.refreshTray();
-      this.updateHud();
     } catch (err) {
-      this.statusText.setText('offline preview — server state unavailable');
       console.error('machine-state fetch failed:', err);
-      this.updateHud();
+      this.showToast('offline preview — server unavailable');
+    }
+    this.redrawParts();
+    this.refreshTray();
+    this.updateHud();
+  }
+
+  private redrawParts(): void {
+    for (const pv of this.placedViews) pv.view.root.destroy();
+    this.placedViews = [];
+    for (const part of this.state?.parts ?? []) {
+      const view = buildPartView(this, part.type, {
+        x: part.x,
+        y: part.y,
+        rotation: part.rotation,
+        ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
+        ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
+      });
+      this.partsLayer.add(view.root);
+      this.placedViews.push({
+        view,
+        type: part.type,
+        x: part.x,
+        y: part.y,
+        ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
+        ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
+        footprint: PART_CATALOG[part.type].footprintRadius,
+        cooldown: 0,
+        triggered: false,
+      });
     }
   }
 
   private updateHud(): void {
     const remaining = this.state?.remainingPoints ?? DAILY_POINTS;
     const portals = this.state?.portalsPlacedToday ?? 0;
-    this.pointsText.setText(
-      `THE DAILY MACHINE\npoints: ${remaining}/${DAILY_POINTS}   portals today: ${portals}/1`
-    );
+    this.pointsChipText.setText(`⚙ ${remaining}/${DAILY_POINTS} pts`);
+    this.dayChipText.setText(`${this.state?.day ?? 'preview'}  ·  ${portals}/1 portal`);
   }
 
-  // --- rendering ----------------------------------------------------------
-
-  private redrawParts(): void {
-    this.partsLayer.removeAll(true);
-    for (const part of this.state?.parts ?? []) {
-      const view = this.makePartView(part.type, part.rotation, part.x2, part.y2, part.x, part.y);
-      this.partsLayer.add(view);
-    }
+  private showToast(msg: string): void {
+    this.toast.setText(msg).setAlpha(1);
+    this.tweens.killTweensOf(this.toast);
+    this.tweens.add({ targets: this.toast, alpha: 0, delay: 1800, duration: 600 });
   }
 
-  private redrawPath(): void {
-    this.pathLayer.clear();
-    const path = this.state?.yesterdayPath ?? [];
-    if (path.length < 2) return;
-    // A faint corridor showing where placement costs 1.5x (within ~100 units).
-    this.pathLayer.lineStyle(PATH_PROXIMITY_DISTANCE * 2, 0xffcc33, 0.06);
-    this.pathLayer.beginPath();
-    const first = path[0]!;
-    this.pathLayer.moveTo(first.x, first.y);
-    for (let i = 1; i < path.length; i++) this.pathLayer.lineTo(path[i]!.x, path[i]!.y);
-    this.pathLayer.strokePath();
-  }
-
-  /**
-   * Build a display object for a part centered at its world position.
-   * Non-portal parts live in a rotated sub-container; portals draw both
-   * endpoints and a link.
-   */
-  private makePartView(
-    type: PlaceablePartType,
-    rotation: number,
-    x2: number | undefined,
-    y2: number | undefined,
-    x: number,
-    y: number
-  ): Phaser.GameObjects.Container {
-    const e = PART_CATALOG[type];
-    const root = this.add.container(0, 0);
-
-    if (type === 'portal') {
-      const a = this.add.circle(x, y, e.width / 2, e.color, 0.5).setStrokeStyle(3, e.color);
-      const bx = x2 ?? x;
-      const by = y2 ?? y;
-      const b = this.add.circle(bx, by, e.width / 2, e.color, 0.5).setStrokeStyle(3, 0xffffff);
-      const link = this.add.graphics();
-      link.lineStyle(2, e.color, 0.5);
-      link.beginPath();
-      link.moveTo(x, y);
-      link.lineTo(bx, by);
-      link.strokePath();
-      root.add([link, a, b]);
-      return root;
-    }
-
-    const dev = this.add.container(x, y);
-    if (type === 'magnet') {
-      const field = this.add.circle(0, 0, 130, e.color, 0.05);
-      const core = this.add.circle(0, 0, e.width / 2, e.color, 0.85).setStrokeStyle(3, 0x8a1f30);
-      dev.add([field, core]);
-    } else if (type === 'balloon') {
-      const body = this.add.ellipse(0, 0, e.width, e.height, e.color, 0.9).setStrokeStyle(2, 0xffffff);
-      dev.add(body);
-    } else {
-      const box = this.add.rectangle(0, 0, e.width, e.height, e.color).setStrokeStyle(2, 0xffffff, 0.5);
-      dev.add(box);
-      if (type === 'fan' || type === 'conveyor') {
-        const arrow = this.add.triangle(e.width / 2 - 6, 0, 0, -6, 0, 6, 10, 0, 0xffffff, 0.8);
-        dev.add(arrow);
-      }
-      dev.setRotation(rotation);
-    }
-    root.add(dev);
-    return root;
-  }
-
-  // --- placement flow -----------------------------------------------------
+  // ======================================================================
+  // placement flow
+  // ======================================================================
 
   private selectType(type: PlaceablePartType): void {
-    this.selected = {
-      type,
-      x: WORLD_WIDTH / 2,
-      y: WORLD_HEIGHT / 2,
-      rotation: 0,
-      portalStage: 'entry',
-    };
+    if (this.playing) return;
+    this.selected = { type, x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, rotation: 0, portalStage: 'entry' };
+    this.ghostFollowing = true;
     this.rebuildGhost();
-    this.placeBar.setVisible(true);
-    this.statusText.setText(
-      type === 'portal' ? 'tap to set portal ENTRY, then EXIT' : 'drag on the board, then Confirm'
+    this.showPlacePanel(true);
+    this.showToast(
+      type === 'portal'
+        ? 'place ENTRY on the board, then EXIT, then Confirm'
+        : 'move over the board & click/drag to place, then Confirm'
     );
     this.evaluateGhost();
+    this.highlightSelectedCard(type);
   }
 
   private cancelPlacement(): void {
     this.selected = null;
-    this.placeBar.setVisible(false);
-    this.ghostView?.destroy();
+    this.ghostFollowing = false;
+    this.ghostView?.root.destroy();
     this.ghostView = null;
-    this.validityRing.setVisible(false);
-    this.statusText.setText('');
+    this.guide.clear();
+    this.showPlacePanel(false);
+    this.highlightSelectedCard(null);
   }
 
-  private ghostView: Phaser.GameObjects.Container | null = null;
-
   private rebuildGhost(): void {
-    this.ghostView?.destroy();
+    this.ghostView?.root.destroy();
     if (!this.selected) {
       this.ghostView = null;
       return;
     }
     const g = this.selected;
-    this.ghostView = this.makePartView(g.type, g.rotation, g.x2, g.y2, g.x, g.y);
-    this.ghostView.setAlpha(0.6);
-    this.ghostLayer.add(this.ghostView);
-    // keep the validity ring drawn on top of the ghost
-    this.ghostLayer.bringToTop(this.validityRing);
+    this.ghostView = buildPartView(this, g.type, {
+      x: g.x,
+      y: g.y,
+      rotation: g.rotation,
+      ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
+      ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
+    });
+    this.ghostView.root.setAlpha(0.65);
+    this.ghostLayer.add(this.ghostView.root);
   }
 
-  private onBoardPointer(p: Phaser.Input.Pointer, isDown: boolean): void {
+  /**
+   * Position the ghost from a pointer. On TOUCH the ghost is lifted 80px above
+   * the finger (with a guide line) to beat thumb occlusion; on MOUSE it sits
+   * directly under the cursor (no lift, no guide).
+   */
+  private positionGhost(p: Phaser.Input.Pointer): void {
     if (!this.selected) return;
-    // Ignore touches over the bottom UI panel.
-    if (p.y > this.scale.height - PANEL_H || p.y < TOP_H) return;
-
-    const wx = (p.x - this.offsetX) / this.worldScale;
-    const wy = (p.y - this.offsetY) / this.worldScale;
+    const touch = p.wasTouch;
+    const wx = (p.x - this.cam.ox) / this.cam.scale;
+    const pointerWy = (p.y - this.cam.oy) / this.cam.scale;
+    const wy = touch ? pointerWy - GHOST_LIFT / this.cam.scale : pointerWy;
     const g = this.selected;
 
-    if (g.type === 'portal') {
-      if (g.portalStage === 'entry') {
-        g.x = wx;
-        g.y = wy;
-        if (isDown) g.portalStage = 'exit';
-      } else {
-        g.x2 = wx;
-        g.y2 = wy;
-      }
+    if (g.type === 'portal' && g.portalStage === 'exit') {
+      g.x2 = wx;
+      g.y2 = wy;
     } else {
       g.x = wx;
       g.y = wy;
     }
     this.rebuildGhost();
+
+    this.guide.clear();
+    if (touch) {
+      // Guide line from the finger point up to the lifted ghost.
+      this.guide.lineStyle(2, COLORS.chalk, 0.5);
+      this.guide.lineBetween(wx, pointerWy, wx, wy);
+      this.guide.fillStyle(COLORS.chalk, 0.6);
+      this.guide.fillCircle(wx, pointerWy, 4);
+    }
+
     this.evaluateGhost();
   }
 
+  /** True when a screen point is on the board (above the place panel/tray). */
+  private inBoardZone(p: Phaser.Input.Pointer): boolean {
+    return p.y > this.boardTop && p.y < this.placePanelScreenTop();
+  }
+
   private rotateGhost(): void {
-    if (!this.selected) return;
-    if (!PART_CATALOG[this.selected.type].rotatable) return;
+    if (!this.selected || !PART_CATALOG[this.selected.type].rotatable) return;
     this.selected.rotation += Math.PI / 12;
     this.rebuildGhost();
     this.evaluateGhost();
   }
 
-  /** Run the shared validator locally to preview cost / affordability. */
-  private evaluateGhost(): void {
-    if (!this.selected || !this.state) return;
+  private nudge(dx: number, dy: number): void {
     const g = this.selected;
-    const req: PlacePartRequest = {
+    if (!g) return;
+    if (g.type === 'portal' && g.portalStage === 'exit') {
+      g.x2 = (g.x2 ?? g.x) + dx;
+      g.y2 = (g.y2 ?? g.y) + dy;
+    } else {
+      g.x += dx;
+      g.y += dy;
+    }
+    this.rebuildGhost();
+    this.evaluateGhost();
+  }
+
+  private ghostReq(): PlacePartRequest {
+    const g = this.selected!;
+    return {
       type: g.type,
       x: g.x,
       y: g.y,
@@ -318,42 +415,33 @@ export class MachineSim extends Scene {
       ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
       ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
     };
-    const result = validatePlacement(req, {
+  }
+
+  private evaluateGhost(): void {
+    if (!this.selected || !this.state) return;
+    const g = this.selected;
+    const result = validatePlacement(this.ghostReq(), {
       existing: this.state.parts,
       yesterdayPath: this.state.yesterdayPath,
       pointsSpent: this.state.dailyPoints - this.state.remainingPoints,
       portalCountToday: this.state.portalsPlacedToday,
     });
-
-    const pts = placementPoints(g.type, g.x, g.y, g.x2, g.y2);
-    const anchor = pts[pts.length - 1]!;
-    this.validityRing.setVisible(true).setPosition(anchor.x, anchor.y);
-
     if (result.ok) {
-      const base = PART_CATALOG[g.type].cost;
-      const surcharge = result.cost > base ? '  (1.5x path)' : '';
-      this.costText.setText(`cost ${result.cost}${surcharge}`).setColor('#8fe3a0');
-      this.validityRing.setStrokeStyle(3, 0x2fd07a);
-      this.setConfirmEnabled(true);
+      const surcharge = result.cost > PART_CATALOG[g.type].cost ? '  (1.5× path)' : '';
+      this.costText.setText(`cost ${result.cost}${surcharge}`).setColor(CSS.green);
+      this.ghostView?.root.setAlpha(0.75);
+      this.setBtnEnabled(this.confirmBtn, true);
     } else {
-      this.costText.setText(result.reason).setColor('#ff8f8f');
-      this.validityRing.setStrokeStyle(3, 0xff5d73);
-      this.setConfirmEnabled(false);
+      this.costText.setText(result.reason).setColor(CSS.red);
+      this.ghostView?.root.setAlpha(0.4);
+      this.setBtnEnabled(this.confirmBtn, false);
     }
   }
 
   private async confirmPlacement(): Promise<void> {
-    if (!this.selected || !this.state) return;
-    const g = this.selected;
-    const req: PlacePartRequest = {
-      type: g.type,
-      x: g.x,
-      y: g.y,
-      rotation: g.rotation,
-      ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
-      ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
-    };
-    this.statusText.setText('placing…');
+    if (!this.selected || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
+    const req = this.ghostReq();
+    this.showToast('placing…');
     try {
       const res = await fetch('/api/place-part', {
         method: 'POST',
@@ -365,22 +453,32 @@ export class MachineSim extends Scene {
         this.state = data.state;
         this.cancelPlacement();
         this.redrawParts();
-        this.redrawPath();
         this.refreshTray();
         this.updateHud();
-        this.statusText.setText(`placed ${req.type} for ${data.cost} pts`);
+        this.landPart(data.placed);
+        this.showToast(`placed ${req.type} for ${data.cost} pts`);
       } else {
-        this.statusText.setText(`rejected: ${data.reason}`);
+        this.showToast(`rejected: ${data.reason}`);
       }
     } catch (err) {
-      this.statusText.setText('placement failed (server unavailable)');
       console.error('place-part failed:', err);
+      this.showToast('placement failed (server unavailable)');
     }
   }
 
-  // --- simulation / playback ---------------------------------------------
+  /** Thunk: the freshly placed part bounces in with a dust puff. */
+  private landPart(placed: PlacedPart): void {
+    const pv = this.placedViews.find((v) => v.x === placed.x && v.y === placed.y && v.type === placed.type);
+    if (!pv) return;
+    pv.view.root.setScale(1.35);
+    this.tweens.add({ targets: pv.view.root, scale: 1, duration: 260, ease: 'Back.out' });
+    this.dust.explode(10, placed.x, placed.y);
+  }
 
-  /** Build the physics level from current parts (+ pending ghost if valid). */
+  // ======================================================================
+  // simulation / playback
+  // ======================================================================
+
   private buildLevelParts(includeGhost: boolean): Part[] {
     const parts = placedToSimParts(this.state?.parts ?? []);
     if (includeGhost && this.selected) {
@@ -407,166 +505,529 @@ export class MachineSim extends Scene {
       seed: DEFAULT_SEED,
       level: { spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, parts: this.buildLevelParts(true) },
     });
-    const withGhost = this.selected ? ' +ghost' : '';
-    this.startPlayback(
-      result.keyframes,
-      `test run${withGhost} · ${result.outcome} · ${hashKeyframes(result.keyframes)}`
-    );
+    const tag = this.selected ? ' +ghost' : '';
+    this.showToast(`test run${tag} · ${result.outcome} · ${hashKeyframes(result.keyframes)}`);
+    this.startPlayback(result.keyframes, result.outcome);
   }
 
   private async runOfficial(): Promise<void> {
-    this.statusText.setText('fetching official run…');
+    this.showToast('fetching official run…');
     try {
       const res = await fetch('/api/official-run');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { keyframes: Keyframe[]; outcome: string; cached: boolean };
-      this.startPlayback(data.keyframes, `official · ${data.cached ? 'cached' : 'fresh'} · ${data.outcome}`);
+      const data = (await res.json()) as { keyframes: Keyframe[]; outcome: SimOutcome; cached: boolean };
+      this.showToast(`official · ${data.cached ? 'cached' : 'fresh'} · ${data.outcome}`);
+      this.startPlayback(data.keyframes, data.outcome);
     } catch (err) {
-      this.statusText.setText('official run unavailable (needs server)');
       console.error('official run fetch failed:', err);
+      this.showToast('official run unavailable (needs server)');
     }
   }
 
-  private startPlayback(keyframes: Keyframe[], label: string): void {
+  private startPlayback(keyframes: Keyframe[], outcome: SimOutcome): void {
+    if (keyframes.length === 0) return;
+    if (this.selected) this.cancelPlacement();
     this.keyframes = keyframes;
     this.frame = 0;
     this.accumulator = 0;
-    this.playing = keyframes.length > 0;
-    this.statusText.setText(label);
-    const first = keyframes[0];
-    if (first) this.marble.setPosition(first.x, first.y);
+    this.playing = true;
+    this.playOutcome = outcome;
+    for (const pv of this.placedViews) {
+      pv.cooldown = 0;
+      pv.triggered = false;
+    }
+    const first = keyframes[0]!;
+    this.marble.setPosition(first.x, first.y);
+  }
+
+  private endPlayback(): void {
+    this.playing = false;
+    const kf = this.keyframes[this.frame];
+    if (!kf) return;
+    if (this.playOutcome === 'goal') this.celebrateGoal(kf.x, kf.y);
+    else this.triggerFailure(kf.x, kf.y);
+  }
+
+  private spawnTrail(): void {
+    const img = this.trail[this.trailIdx % this.trail.length];
+    this.trailIdx++;
+    if (!img) return;
+    this.tweens.killTweensOf(img);
+    img.setVisible(true).setPosition(this.marble.x, this.marble.y).setScale(this.marbleBaseScale * 0.8).setAlpha(0.5);
+    this.tweens.add({ targets: img, alpha: 0, scale: this.marbleBaseScale * 0.2, duration: 420, onComplete: () => img.setVisible(false) });
+  }
+
+  private handlePartTouches(mx: number, my: number): void {
+    for (const pv of this.placedViews) {
+      if (pv.cooldown > 0) {
+        pv.cooldown--;
+        continue;
+      }
+      const reach = pv.footprint + MARBLE_RADIUS + 6;
+      const near = this.dist2(mx, my, pv.x, pv.y) < reach * reach || (pv.x2 !== undefined && pv.y2 !== undefined && this.dist2(mx, my, pv.x2, pv.y2) < reach * reach);
+      if (!near) continue;
+      pv.view.flash();
+      pv.cooldown = 16;
+      if (pv.type === 'trampoline') {
+        pv.view.trigger();
+        this.squashMarble();
+      } else if (pv.type === 'anvil' && !pv.triggered && my > pv.y) {
+        pv.view.trigger();
+        pv.triggered = true;
+      }
+    }
+  }
+
+  private squashMarble(): void {
+    this.tweens.killTweensOf(this.marble);
+    this.tweens.add({ targets: this.marble, scaleX: this.marbleBaseScale * 1.3, scaleY: this.marbleBaseScale * 0.7, duration: 90, yoyo: true, onComplete: () => this.marble.setScale(this.marbleBaseScale) });
+  }
+
+  private celebrateGoal(x: number, y: number): void {
+    this.confetti.explode(60, x, y);
+    this.tweens.add({ targets: this.goalGlow, scale: this.goalGlow.scale * 1.6, duration: 250, yoyo: true });
+  }
+
+  private triggerFailure(x: number, y: number): void {
+    // Red flash overlay (screen space) + camera shake + ring at stuck point.
+    const flash = this.add.rectangle(this.scale.width / 2, this.scale.height / 2, this.scale.width, this.scale.height, COLORS.red, 0.4);
+    this.tweens.add({ targets: flash, alpha: 0, duration: 450, onComplete: () => flash.destroy() });
+    this.tweens.add({ targets: this, shakeX: 10, duration: 60, yoyo: true, repeat: 4, onComplete: () => (this.shakeX = 0) });
+    const ring = this.add.circle(x, y, MARBLE_RADIUS, 0x000000, 0).setStrokeStyle(4, COLORS.red);
+    this.fxLayer.add(ring);
+    this.tweens.add({ targets: ring, scale: 3, alpha: 0, duration: 600, onComplete: () => ring.destroy() });
+  }
+
+  private dist2(ax: number, ay: number, bx: number, by: number): number {
+    const dx = ax - bx;
+    const dy = ay - by;
+    return dx * dx + dy * dy;
+  }
+
+  /** Fling momentum for the tray after a drag, plus chevron fade. */
+  private updateTrayMomentum(): void {
+    if (!this.trayDragging && Math.abs(this.trayVel) > 0.2) {
+      const next = this.clampTray(this.trayContent.x + this.trayVel);
+      if (next === this.trayContent.x) this.trayVel = 0; // hit a clamp edge
+      this.trayContent.x = next;
+      this.trayVel *= TRAY_FRICTION;
+    }
+    this.updateChevrons();
   }
 
   override update(_time: number, delta: number): void {
+    this.updateCamera();
+    this.updateTrayMomentum();
     if (!this.playing) return;
-    // Fixed-timestep accumulator: drain real elapsed time in 16.66ms chunks.
-    this.accumulator += delta;
+
+    let eff = delta;
+    const remaining = this.keyframes.length - this.frame;
+    if (this.playOutcome !== 'goal' && remaining < 30) eff *= 0.35; // slow-mo into failure
+
+    this.accumulator += eff;
     while (this.accumulator >= FIXED_DELTA_MS) {
       this.accumulator -= FIXED_DELTA_MS;
-      this.frame += 1;
+      this.frame++;
+      if (this.frame % 3 === 0) this.spawnTrail();
       if (this.frame >= this.keyframes.length) {
         this.frame = this.keyframes.length - 1;
-        this.playing = false;
+        this.endPlayback();
         break;
       }
     }
     const kf = this.keyframes[this.frame];
-    if (kf) this.marble.setPosition(kf.x, kf.y);
+    if (kf) {
+      this.marble.setPosition(kf.x, kf.y);
+      this.marbleShadow.setPosition(kf.x, kf.y + MARBLE_RADIUS + 2);
+      this.handlePartTouches(kf.x, kf.y);
+    }
   }
 
-  // --- ui construction ----------------------------------------------------
+  // ======================================================================
+  // camera
+  // ======================================================================
 
-  private buildTray(): void {
-    for (const type of PART_TYPES) {
-      const e = PART_CATALOG[type];
-      const bg = this.add.rectangle(0, 0, 66, 50, 0x1b2230).setStrokeStyle(2, e.color);
-      const swatch = this.add.rectangle(0, -13, 26, 9, e.color);
-      const label = this.add.text(0, 1, e.label, { fontFamily: 'monospace', fontSize: '10px', color: '#cdd7ea' }).setOrigin(0.5);
-      const cost = this.add.text(0, 15, `${e.cost}p`, { fontFamily: 'Arial Black', fontSize: '12px', color: '#ffd700' }).setOrigin(0.5);
-      const chip = this.add.container(0, 0, [bg, swatch, label, cost]);
-      chip.setData('type', type);
-      chip.setData('bg', bg);
-      chip.setSize(66, 50);
-      chip.setInteractive(new Phaser.Geom.Rectangle(-33, -25, 66, 50), Phaser.Geom.Rectangle.Contains);
-      chip.on('pointerdown', () => {
-        if (chip.getData('affordable') === false) return;
-        this.selectType(type);
-      });
-      this.tray.push(chip);
-    }
+  private idleCam(): Cam {
+    const scale = this.fitScale;
+    return {
+      scale,
+      ox: (this.scale.width - WORLD_WIDTH * scale) / 2,
+      oy: this.boardTop + (this.boardAreaH - WORLD_HEIGHT * scale) / 2,
+    };
+  }
+
+  private followCam(mx: number, my: number): Cam {
+    const scale = this.fitScale * RUN_ZOOM;
+    const ox = this.clampOffset(this.scale.width / 2 - mx * scale, 0, this.scale.width, WORLD_WIDTH * scale);
+    const oy = this.clampOffset(
+      this.boardTop + this.boardAreaH / 2 - my * scale,
+      this.boardTop,
+      this.boardTop + this.boardAreaH,
+      WORLD_HEIGHT * scale
+    );
+    return { scale, ox, oy };
+  }
+
+  private clampOffset(desired: number, viewMin: number, viewMax: number, contentLen: number): number {
+    const viewLen = viewMax - viewMin;
+    if (contentLen <= viewLen) return viewMin + (viewLen - contentLen) / 2;
+    return Phaser.Math.Clamp(desired, viewMax - contentLen, viewMin);
+  }
+
+  private updateCamera(): void {
+    const target = this.playing ? this.followCam(this.marble.x, this.marble.y) : this.idleCam();
+    const k = 0.12;
+    this.cam.scale = Phaser.Math.Linear(this.cam.scale, target.scale, k);
+    this.cam.ox = Phaser.Math.Linear(this.cam.ox, target.ox, k);
+    this.cam.oy = Phaser.Math.Linear(this.cam.oy, target.oy, k);
+    this.world.setScale(this.cam.scale).setPosition(this.cam.ox + this.shakeX, this.cam.oy);
+  }
+
+  // ======================================================================
+  // ui: hud, tray, buttons, place panel
+  // ======================================================================
+
+  private setupHud(): void {
+    const left = this.add.graphics();
+    left.fillStyle(COLORS.panel, 0.9).fillRoundedRect(8, 7, 132, HUD_H - 14, 8);
+    this.pointsChipText = this.add.text(20, HUD_H / 2, '', { fontFamily: 'Arial Black', fontSize: '15px', color: CSS.brass }).setOrigin(0, 0.5);
+
+    this.dayChipRight = this.add.graphics();
+    this.dayChipText = this.add.text(0, HUD_H / 2, '', { fontFamily: 'monospace', fontSize: '12px', color: CSS.dim }).setOrigin(1, 0.5);
+
+    this.toast = this.add.text(0, HUD_H + 10, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 } }).setOrigin(0.5, 0).setAlpha(0);
+  }
+
+  private dayChipRight!: Phaser.GameObjects.Graphics;
+
+  private setupTray(): void {
+    this.trayContent = this.add.container(0, 0);
+    this.trayMask = this.add.graphics().setVisible(false);
+
+    PART_TYPES.forEach((type) => {
+      const card = this.makeCard(type);
+      this.cards.push(card);
+      this.trayContent.add(card);
+    });
+
+    const mask = this.trayMask.createGeometryMask();
+    this.trayContent.setMask(mask);
+
+    this.leftChevron = this.makeChevron(-1);
+    this.rightChevron = this.makeChevron(1);
+  }
+
+  /** A tappable end-of-tray chevron affordance. dir -1 = left, 1 = right. */
+  private makeChevron(dir: number): Phaser.GameObjects.Container {
+    const bg = this.add.circle(0, 0, 16, COLORS.bgDeep, 0.72).setStrokeStyle(1, COLORS.steelDark);
+    const arrow = this.add.text(0, 0, dir < 0 ? '‹' : '›', { fontFamily: 'Arial Black', fontSize: '22px', color: CSS.chalk }).setOrigin(0.5, 0.55);
+    const c = this.add.container(0, 0, [bg, arrow]).setAlpha(0);
+    c.setSize(32, 32);
+    c.setInteractive(new Phaser.Geom.Rectangle(-16, -16, 32, 32), Phaser.Geom.Rectangle.Contains);
+    c.on('pointerup', () => {
+      if (this.trayMoved) return; // was a drag, not a tap
+      this.pageTray(dir);
+    });
+    return c;
+  }
+
+  private makeCard(type: PlaceablePartType): Phaser.GameObjects.Container {
+    const e = PART_CATALOG[type];
+    const w = CARD_W;
+    const h = CARD_H;
+    const bg = this.add.graphics();
+    bg.fillStyle(COLORS.panel, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 8);
+    bg.lineStyle(2, e.color, 0.8).strokeRoundedRect(-w / 2, -h / 2, w, h, 8);
+
+    const iconScale = 40 / Math.max(e.width, e.height);
+    const icon = buildPartView(this, type, type === 'portal' ? { x: -14, y: -6, rotation: 0, x2: 14, y2: -6 } : { x: 0, y: -8, rotation: 0 });
+    icon.root.setScale(iconScale);
+
+    const label = this.add.text(0, h / 2 - 20, e.label, { fontFamily: 'monospace', fontSize: '9px', color: CSS.chalk }).setOrigin(0.5);
+    const coin = this.add.circle(w / 2 - 12, -h / 2 + 12, 11, COLORS.brassDark).setStrokeStyle(2, COLORS.brassLight);
+    const coinText = this.add.text(w / 2 - 12, -h / 2 + 12, `${e.cost}`, { fontFamily: 'Arial Black', fontSize: '12px', color: '#1a1200' }).setOrigin(0.5);
+    const glow = this.add.graphics().setVisible(false);
+    glow.lineStyle(3, COLORS.green, 1).strokeRoundedRect(-w / 2 - 2, -h / 2 - 2, w + 4, h + 4, 10);
+
+    const card = this.add.container(0, 0, [glow, bg, icon.root, label, coin, coinText]);
+    card.setData('type', type);
+    card.setData('coinText', coinText);
+    card.setData('glow', glow);
+    card.setSize(w, h);
+    card.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains);
+    card.on('pointerup', () => {
+      if (this.trayMoved) return;
+      if (card.getData('affordable') === false) return;
+      this.selectType(type);
+    });
+    return card;
   }
 
   private refreshTray(): void {
     const remaining = this.state?.remainingPoints ?? DAILY_POINTS;
     const portals = this.state?.portalsPlacedToday ?? 0;
-    for (const chip of this.tray) {
-      const type = chip.getData('type') as PlaceablePartType;
+    for (const card of this.cards) {
+      const type = card.getData('type') as PlaceablePartType;
       const e = PART_CATALOG[type];
-      const portalBlocked = type === 'portal' && portals >= 1;
-      const affordable = e.cost <= remaining && !portalBlocked;
-      chip.setData('affordable', affordable);
-      chip.setAlpha(affordable ? 1 : 0.35);
+      const affordable = e.cost <= remaining && !(type === 'portal' && portals >= 1);
+      card.setData('affordable', affordable);
+      card.setAlpha(affordable ? 1 : 0.4);
+      const coinText = card.getData('coinText') as Phaser.GameObjects.Text;
+      coinText.setColor(affordable ? '#1a1200' : CSS.red);
     }
   }
 
-  private buildPlaceBar(): void {
-    this.costText = this.add.text(0, 0, '', { fontFamily: 'monospace', fontSize: '14px', color: '#8fe3a0' }).setOrigin(0.5);
-    const rotateBtn = this.smallButton('⟳ Rotate', 0x3a4256, () => this.rotateGhost());
-    this.confirmBtn = this.smallButton('✓ Confirm', 0x1f7a44, () => void this.confirmPlacement());
-    const cancelBtn = this.smallButton('✕ Cancel', 0x7a2330, () => this.cancelPlacement());
-    this.placeBar = this.add.container(0, 0, [this.costText, rotateBtn, cancelBtn, this.confirmBtn]);
-    this.placeBar.setData('rotate', rotateBtn);
-    this.placeBar.setData('cancel', cancelBtn);
-    this.placeBar.setVisible(false);
+  private highlightSelectedCard(type: PlaceablePartType | null): void {
+    for (const card of this.cards) {
+      const glow = card.getData('glow') as Phaser.GameObjects.Graphics;
+      const isSel = card.getData('type') === type;
+      glow.setVisible(isSel);
+      // Cards live inside trayContent (which sits at trayBaseY), so lift is local.
+      card.y = isSel ? -8 : 0;
+    }
   }
 
-  private setConfirmEnabled(enabled: boolean): void {
-    this.confirmBtn.setAlpha(enabled ? 1 : 0.4);
-    this.confirmBtn.setData('enabled', enabled);
+  private trayBaseY = 0;
+
+  private setupActionButtons(): void {
+    this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 12, COLORS.portalB, () => this.runLocalTest());
+    this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 12, 0x8a5cff, () => void this.runOfficial());
   }
 
-  private buildActionButtons(): void {
-    this.testBtn = this.smallButton('▶ TEST RUN', 0x2b6cff, () => this.runLocalTest());
-    this.officialBtn = this.smallButton('🏆 OFFICIAL', 0x8a5cff, () => void this.runOfficial());
+  private setupPlacePanel(): void {
+    const panelBg = this.add.graphics();
+    panelBg.fillStyle(COLORS.panel, 0.96).fillRoundedRect(-170, -66, 340, 132, 12);
+    this.costText = this.add.text(0, -48, '', { fontFamily: 'monospace', fontSize: '14px', color: CSS.green }).setOrigin(0.5);
+
+    const rotate = this.makeButton('⟳', 46, 40, COLORS.steelDark, () => this.rotateGhost());
+    const up = this.makeButton('▲', 40, 34, COLORS.steelDark, () => this.nudge(0, -4));
+    const down = this.makeButton('▼', 40, 34, COLORS.steelDark, () => this.nudge(0, 4));
+    const left = this.makeButton('◀', 40, 34, COLORS.steelDark, () => this.nudge(-4, 0));
+    const right = this.makeButton('▶', 40, 34, COLORS.steelDark, () => this.nudge(4, 0));
+    const cancel = this.makeButton('✕ Cancel', 150, 40, COLORS.red, () => this.cancelPlacement());
+    this.confirmBtn = this.makeButton('✓ Confirm', 150, 40, COLORS.green, () => void this.confirmPlacement());
+
+    up.container.setPosition(-96, -12);
+    down.container.setPosition(-96, 26);
+    left.container.setPosition(-136, 7);
+    right.container.setPosition(-56, 7);
+    rotate.container.setPosition(6, 7);
+    cancel.container.setPosition(-80, 48);
+    this.confirmBtn.container.setPosition(88, 48);
+
+    this.placePanel = this.add.container(0, 0, [
+      panelBg,
+      this.costText,
+      up.container,
+      down.container,
+      left.container,
+      right.container,
+      rotate.container,
+      cancel.container,
+      this.confirmBtn.container,
+    ]);
+    this.placePanel.setVisible(false);
   }
 
-  private testBtn!: Phaser.GameObjects.Container;
-  private officialBtn!: Phaser.GameObjects.Container;
+  private showPlacePanel(show: boolean): void {
+    if (show) {
+      this.placePanel.setVisible(true);
+      this.placePanel.y = this.scale.height + 80;
+      this.tweens.add({ targets: this.placePanel, y: this.placePanelY, duration: 220, ease: 'Back.out' });
+    } else {
+      this.tweens.add({ targets: this.placePanel, y: this.scale.height + 80, duration: 180, onComplete: () => this.placePanel.setVisible(false) });
+    }
+  }
 
-  private smallButton(label: string, color: number, onClick: () => void): Phaser.GameObjects.Container {
-    const w = 120;
-    const bg = this.add.rectangle(0, 0, w, 40, color).setStrokeStyle(2, 0xffffff, 0.35);
+  private placePanelY = 0;
+
+  // ---- button factory with bevel + press state --------------------------
+
+  private makeButton(label: string, w: number, h: number, fill: number, onClick: () => void): Btn {
+    const bg = this.add.graphics();
+    bg.fillStyle(fill, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 10);
+    bg.fillStyle(0xffffff, 0.14).fillRoundedRect(-w / 2 + 2, -h / 2 + 2, w - 4, h / 2.6, 8);
+    const darken = this.add.graphics().setAlpha(0);
+    darken.fillStyle(0x000000, 0.28).fillRoundedRect(-w / 2, -h / 2, w, h, 10);
     const txt = this.add.text(0, 0, label, { fontFamily: 'Arial Black', fontSize: '13px', color: '#ffffff' }).setOrigin(0.5);
-    const c = this.add.container(0, 0, [bg, txt]);
-    c.setSize(w, 40);
-    c.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -20, w, 40), Phaser.Geom.Rectangle.Contains);
-    c.on('pointerover', () => bg.setAlpha(0.85));
-    c.on('pointerout', () => bg.setAlpha(1));
-    c.on('pointerdown', () => {
-      if (c.getData('enabled') === false) return;
+    const container = this.add.container(0, 0, [bg, darken, txt]);
+    container.setSize(w, h);
+    container.setData('enabled', true);
+    container.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains);
+    const press = (on: boolean): void => {
+      if (container.getData('enabled') === false) return;
+      container.setScale(on ? 0.95 : 1);
+      darken.setAlpha(on ? 1 : 0);
+    };
+    container.on('pointerdown', () => press(true));
+    container.on('pointerout', () => press(false));
+    container.on('pointerup', () => {
+      press(false);
+      if (container.getData('enabled') === false) return;
       onClick();
     });
-    return c;
+    return { container, bg, darken };
   }
 
-  // --- layout -------------------------------------------------------------
+  private setBtnEnabled(btn: Btn, enabled: boolean): void {
+    btn.container.setData('enabled', enabled);
+    btn.container.setAlpha(enabled ? 1 : 0.4);
+  }
+
+  // ======================================================================
+  // input routing
+  // ======================================================================
+
+  private onPointerDown(p: Phaser.Input.Pointer): void {
+    // PLACEMENT: pointer is claimed by the board only when a part is selected.
+    if (this.selected) {
+      if (!this.inBoardZone(p)) return;
+      this.positionGhost(p);
+      const g = this.selected;
+      if (g.type === 'portal' && g.portalStage === 'entry') {
+        // First click/tap drops the ENTRY; keep following to place the EXIT.
+        g.portalStage = 'exit';
+        this.ghostFollowing = true;
+        this.showToast('now place the EXIT, then Confirm');
+      } else if (p.wasTouch) {
+        // Touch keeps following through the drag.
+        this.ghostFollowing = true;
+      } else {
+        // Mouse: this click "drops" the ghost — it stops chasing the cursor.
+        this.ghostFollowing = false;
+      }
+      return;
+    }
+    // TRAY: a drag starting in the tray band scrolls the tray (never the board).
+    if (p.y > this.scale.height - TRAY_H) {
+      this.trayDragging = true;
+      this.trayMoved = false;
+      this.trayVel = 0;
+      this.trayStartPointerX = p.x;
+      this.trayLastPointerX = p.x;
+      this.trayStartContentX = this.trayContent.x;
+    }
+  }
+
+  private onPointerMove(p: Phaser.Input.Pointer): void {
+    if (this.selected) {
+      // Follow the pointer only while "following" (mouse hover before a drop,
+      // or an active touch drag) and only over the board.
+      if (this.ghostFollowing && this.inBoardZone(p)) this.positionGhost(p);
+      return;
+    }
+    if (this.trayDragging) {
+      const dx = p.x - this.trayStartPointerX;
+      if (Math.abs(dx) > 6) this.trayMoved = true;
+      this.trayVel = p.x - this.trayLastPointerX;
+      this.trayLastPointerX = p.x;
+      this.trayContent.x = this.clampTray(this.trayStartContentX + dx);
+    }
+  }
+
+  private onPointerUp(_p: Phaser.Input.Pointer): void {
+    this.trayDragging = false;
+  }
+
+  private onWheel(dx: number, dy: number): void {
+    if (this.selected) {
+      // Wheel rotates the ghost (bonus alongside the Rotate button).
+      if (PART_CATALOG[this.selected.type].rotatable) {
+        this.selected.rotation += (dy > 0 ? 1 : -1) * (Math.PI / 24);
+        this.rebuildGhost();
+        this.evaluateGhost();
+      }
+      return;
+    }
+    // Otherwise scroll the tray (horizontal wheel, or vertical/shift wheel).
+    const amt = Math.abs(dx) > Math.abs(dy) ? dx : dy;
+    this.trayVel = 0;
+    this.trayContent.x = this.clampTray(this.trayContent.x - amt * 0.6);
+    this.updateChevrons();
+  }
+
+  /** Page the tray by ~3 cards when a chevron is clicked (desktop). */
+  private pageTray(dir: number): void {
+    const target = this.clampTray(this.trayContent.x - dir * CARD_STRIDE * 3);
+    this.trayVel = 0;
+    this.tweens.add({ targets: this.trayContent, x: target, duration: 260, ease: 'Cubic.out', onUpdate: () => this.updateChevrons() });
+  }
+
+  private placePanelScreenTop(): number {
+    return this.selected ? this.placePanelY - 66 : this.scale.height;
+  }
+
+  private trayMinX(): number {
+    const contentW = TRAY_EDGE * 2 + this.cards.length * CARD_STRIDE;
+    return Math.min(0, this.scale.width - contentW);
+  }
+
+  private clampTray(x: number): number {
+    return Phaser.Math.Clamp(x, this.trayMinX(), 0);
+  }
+
+  private updateChevrons(): void {
+    const x = this.trayContent.x;
+    // Hidden while placing (the tray is covered by the place panel then).
+    const leftTarget = this.selected || x >= -1 ? 0 : 0.9;
+    const rightTarget = this.selected || x <= this.trayMinX() + 1 ? 0 : 0.9;
+    this.leftChevron.setAlpha(Phaser.Math.Linear(this.leftChevron.alpha, leftTarget, 0.3));
+    this.rightChevron.setAlpha(Phaser.Math.Linear(this.rightChevron.alpha, rightTarget, 0.3));
+  }
+
+  // ======================================================================
+  // layout
+  // ======================================================================
 
   private refreshLayout(): void {
     const { width, height } = this.scale;
     this.cameras.resize(width, height);
 
-    const usableH = Math.max(120, height - TOP_H - PANEL_H);
-    this.worldScale = Math.min(width / WORLD_WIDTH, usableH / WORLD_HEIGHT);
-    this.offsetX = (width - WORLD_WIDTH * this.worldScale) / 2;
-    this.offsetY = TOP_H + (usableH - WORLD_HEIGHT * this.worldScale) / 2;
-    this.world.setScale(this.worldScale).setPosition(this.offsetX, this.offsetY);
+    this.boardTop = HUD_H;
+    this.boardAreaH = Math.max(120, height - HUD_H - ACTION_H - TRAY_H);
+    this.fitScale = Math.min(width / WORLD_WIDTH, this.boardAreaH / WORLD_HEIGHT);
 
-    this.statusText.setPosition(width / 2, 34);
+    if (!this.playing) {
+      this.cam = this.idleCam();
+      this.world.setScale(this.cam.scale).setPosition(this.cam.ox, this.cam.oy);
+    }
 
-    // Bottom panel, stacked top-to-bottom:
-    //   row 1: TEST / OFFICIAL   row 2: place bar (when placing)   rows 3-4: tray
-    const panelTop = height - PANEL_H;
+    // HUD
+    this.dayChipRight.clear();
+    this.dayChipRight.fillStyle(COLORS.panel, 0.9).fillRoundedRect(width - 200, 7, 192, HUD_H - 14, 8);
+    this.dayChipText.setPosition(width - 16, HUD_H / 2);
+    this.toast.setPosition(width / 2, HUD_H + 8);
 
-    this.testBtn.setPosition(width / 2 - 66, panelTop + 20);
-    this.officialBtn.setPosition(width / 2 + 66, panelTop + 20);
+    // Action buttons row (just above the tray).
+    const actionY = height - TRAY_H - ACTION_H / 2;
+    this.testBtn.container.setPosition(width / 2 - 72, actionY);
+    this.officialBtn.container.setPosition(width / 2 + 72, actionY);
 
-    const barY = panelTop + 66;
-    this.costText.setPosition(width / 2, barY - 18);
-    const rotateBtn = this.placeBar.getData('rotate') as Phaser.GameObjects.Container;
-    const cancelBtn = this.placeBar.getData('cancel') as Phaser.GameObjects.Container;
-    rotateBtn.setPosition(width / 2 - 130, barY);
-    cancelBtn.setPosition(width / 2, barY);
-    this.confirmBtn.setPosition(width / 2 + 130, barY);
-
-    // Tray: two rows of five.
-    const cols = 5;
-    const gapX = Math.min(72, width / cols);
-    const startX = width / 2 - gapX * 2;
-    const trayTop = panelTop + 118;
-    this.tray.forEach((chip, i) => {
-      const row = Math.floor(i / cols);
-      const col = i % cols;
-      chip.setPosition(startX + col * gapX, trayTop + row * 56);
+    // Tray band along the bottom. Cards are children of trayContent (at
+    // trayBaseY); only their x is laid out here — y (lift) is set on selection.
+    // Stride is fixed so ~4.5 cards show at 375px (the half-card is the peek).
+    this.trayBaseY = height - TRAY_H / 2;
+    this.trayContent.y = this.trayBaseY;
+    this.cards.forEach((card, i) => {
+      card.x = TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
     });
+    this.trayContent.x = this.clampTray(this.trayContent.x);
+    this.trayMask.clear();
+    this.trayMask.fillStyle(0xffffff).fillRect(0, height - TRAY_H, width, TRAY_H);
+
+    // Chevron affordances pinned to the tray band edges.
+    this.leftChevron.setPosition(20, this.trayBaseY);
+    this.rightChevron.setPosition(width - 20, this.trayBaseY);
+    this.updateChevrons();
+
+    // Place panel hovers just above the tray/actions.
+    this.placePanelY = height - TRAY_H - ACTION_H - 60;
+    this.placePanel.setPosition(width / 2, this.placePanel.visible ? this.placePanelY : height + 80);
   }
 }
+
+type Btn = {
+  container: Phaser.GameObjects.Container;
+  bg: Phaser.GameObjects.Graphics;
+  darken: Phaser.GameObjects.Graphics;
+};
