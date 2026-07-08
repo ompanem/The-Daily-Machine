@@ -24,29 +24,29 @@ import type {
 import { COLORS, CSS, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
 import { buildPartView, type PartView } from '../render/partViews';
+import { PlacementMachine } from '../placement/machine';
 
 const HUD_H = 46;
-const ACTION_H = 52;
+const ACTION_H = 56;
 const TRAY_H = 96;
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
+const PANEL_HALF_H = 88; // half-height of the place panel
+const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
+const TAP_SLOP = 10; // px of movement before a press counts as a drag, not a tap
+const TRAY_EASE = 0.2; // tray content eases toward its scroll target each frame
+const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 
 // Tray sizing. Stride is tuned so ~4.5 cards show at 375px (the .5 is the peek).
 const CARD_W = 72;
 const CARD_H = 78;
 const CARD_STRIDE = 82;
 const TRAY_EDGE = 8; // left/right content padding
-const TRAY_FRICTION = 0.9; // momentum decay per frame
 
-type Ghost = {
-  type: PlaceablePartType;
-  x: number;
-  y: number;
-  rotation: number;
-  x2?: number;
-  y2?: number;
-  portalStage: 'entry' | 'exit';
-};
+// Input depths so chevrons/panel win hit-testing over the tray cards beneath.
+const DEPTH_CHEVRON = 6;
+const DEPTH_ACTION = 8;
+const DEPTH_PANEL = 20;
 
 type PlacedView = {
   view: PartView;
@@ -95,11 +95,14 @@ export class MachineSim extends Scene {
   private state: MachineStateResponse | null = null;
   private placedViews: PlacedView[] = [];
 
-  // placement
-  private selected: Ghost | null = null;
+  // placement (all placement state lives in the pure machine)
+  private machine = new PlacementMachine<PlaceablePartType>({
+    isRotatable: (t) => PART_CATALOG[t].rotatable,
+    isPortal: (t) => t === 'portal',
+  });
   private ghostView: PartView | null = null;
-  /** While true the ghost tracks the pointer; a mouse click "drops" (locks) it. */
-  private ghostFollowing = false;
+  /** The non-portal ghost eases toward this target each frame. */
+  private ghostTarget = { x: 0, y: 0, rot: 0 };
 
   // input routing / tray scrolling
   private trayDragging = false;
@@ -108,6 +111,7 @@ export class MachineSim extends Scene {
   private trayStartContentX = 0;
   private trayLastPointerX = 0;
   private trayVel = 0;
+  private trayTargetX = 0;
   private leftChevron!: Phaser.GameObjects.Container;
   private rightChevron!: Phaser.GameObjects.Container;
 
@@ -179,7 +183,7 @@ export class MachineSim extends Scene {
     );
     // Esc cancels placement (desktop).
     this.input.keyboard?.on('keydown-ESC', () => {
-      if (this.selected) this.cancelPlacement();
+      if (this.machine.selected) this.cancelPlacement();
     });
 
     void this.loadState();
@@ -302,38 +306,46 @@ export class MachineSim extends Scene {
   // placement flow
   // ======================================================================
 
-  private selectType(type: PlaceablePartType): void {
+  private selectType(type: PlaceablePartType, viaTouch: boolean): void {
     if (this.playing) return;
-    this.selected = { type, x: WORLD_WIDTH / 2, y: WORLD_HEIGHT / 2, rotation: 0, portalStage: 'entry' };
-    this.ghostFollowing = true;
-    this.rebuildGhost();
+    this.machine.select(type, WORLD_WIDTH / 2, WORLD_HEIGHT / 2, viaTouch);
+    this.buildGhost();
     this.showPlacePanel(true);
     this.showToast(
       type === 'portal'
         ? 'place ENTRY on the board, then EXIT, then Confirm'
-        : 'move over the board & click/drag to place, then Confirm'
+        : viaTouch
+          ? 'tap the board to place, then Confirm'
+          : 'move over the board & click to place, then Confirm'
     );
     this.evaluateGhost();
     this.highlightSelectedCard(type);
+    this.updateChevrons();
   }
 
   private cancelPlacement(): void {
-    this.selected = null;
-    this.ghostFollowing = false;
+    this.machine.cancel();
     this.ghostView?.root.destroy();
     this.ghostView = null;
     this.guide.clear();
     this.showPlacePanel(false);
     this.highlightSelectedCard(null);
+    this.updateChevrons();
   }
 
-  private rebuildGhost(): void {
+  /**
+   * Build the ghost object ONCE (per selection / portal-stage / type change).
+   * Repositioning during moves goes through syncGhost(), which never rebuilds a
+   * non-portal ghost — the old code rebuilt (destroy + recreate + new tweens)
+   * on every pointer move, which flooded the scene and made controls feel dead.
+   */
+  private buildGhost(): void {
     this.ghostView?.root.destroy();
-    if (!this.selected) {
+    const g = this.machine.ghost;
+    if (!g) {
       this.ghostView = null;
       return;
     }
-    const g = this.selected;
     this.ghostView = buildPartView(this, g.type, {
       x: g.x,
       y: g.y,
@@ -341,42 +353,48 @@ export class MachineSim extends Scene {
       ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
       ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
     });
-    this.ghostView.root.setAlpha(0.65);
+    this.ghostView.root.setAlpha(0.7);
     this.ghostLayer.add(this.ghostView.root);
+    this.ghostTarget = { x: g.x, y: g.y, rot: g.rotation };
+    this.ghostView.root.setPosition(g.x, g.y);
   }
 
   /**
-   * Position the ghost from a pointer. On TOUCH the ghost is lifted 80px above
-   * the finger (with a guide line) to beat thumb occlusion; on MOUSE it sits
-   * directly under the cursor (no lift, no guide).
+   * Reflect the machine's ghost into the view. Non-portal ghosts are just
+   * retargeted (update() eases the existing object toward it — no rebuild).
+   * Portals have two fixed endpoints, so they rebuild (rare, and snappy).
    */
-  private positionGhost(p: Phaser.Input.Pointer): void {
-    if (!this.selected) return;
+  private syncGhost(): void {
+    const g = this.machine.ghost;
+    if (!g || !this.ghostView) return;
+    if (g.type === 'portal') {
+      this.buildGhost();
+    } else {
+      this.ghostTarget = { x: g.x, y: g.y, rot: g.rotation };
+    }
+    this.evaluateGhost();
+  }
+
+  /** Convert a screen pointer to the ghost's world point (lifted on touch). */
+  private pointerGhostWorld(p: Phaser.Input.Pointer): {
+    wx: number;
+    wy: number;
+    fingerWy: number;
+    touch: boolean;
+  } {
     const touch = p.wasTouch;
     const wx = (p.x - this.cam.ox) / this.cam.scale;
-    const pointerWy = (p.y - this.cam.oy) / this.cam.scale;
-    const wy = touch ? pointerWy - GHOST_LIFT / this.cam.scale : pointerWy;
-    const g = this.selected;
+    const fingerWy = (p.y - this.cam.oy) / this.cam.scale;
+    const wy = touch ? fingerWy - GHOST_LIFT / this.cam.scale : fingerWy;
+    return { wx, wy, fingerWy, touch };
+  }
 
-    if (g.type === 'portal' && g.portalStage === 'exit') {
-      g.x2 = wx;
-      g.y2 = wy;
-    } else {
-      g.x = wx;
-      g.y = wy;
-    }
-    this.rebuildGhost();
-
+  private drawGuide(x: number, fingerWy: number, ghostWy: number): void {
     this.guide.clear();
-    if (touch) {
-      // Guide line from the finger point up to the lifted ghost.
-      this.guide.lineStyle(2, COLORS.chalk, 0.5);
-      this.guide.lineBetween(wx, pointerWy, wx, wy);
-      this.guide.fillStyle(COLORS.chalk, 0.6);
-      this.guide.fillCircle(wx, pointerWy, 4);
-    }
-
-    this.evaluateGhost();
+    this.guide.lineStyle(2, COLORS.chalk, 0.5);
+    this.guide.lineBetween(x, fingerWy, x, ghostWy);
+    this.guide.fillStyle(COLORS.chalk, 0.6);
+    this.guide.fillCircle(x, fingerWy, 4);
   }
 
   /** True when a screen point is on the board (above the place panel/tray). */
@@ -385,28 +403,15 @@ export class MachineSim extends Scene {
   }
 
   private rotateGhost(): void {
-    if (!this.selected || !PART_CATALOG[this.selected.type].rotatable) return;
-    this.selected.rotation += Math.PI / 12;
-    this.rebuildGhost();
-    this.evaluateGhost();
+    if (this.machine.rotate(Math.PI / 12)) this.syncGhost();
   }
 
   private nudge(dx: number, dy: number): void {
-    const g = this.selected;
-    if (!g) return;
-    if (g.type === 'portal' && g.portalStage === 'exit') {
-      g.x2 = (g.x2 ?? g.x) + dx;
-      g.y2 = (g.y2 ?? g.y) + dy;
-    } else {
-      g.x += dx;
-      g.y += dy;
-    }
-    this.rebuildGhost();
-    this.evaluateGhost();
+    if (this.machine.nudge(dx, dy)) this.syncGhost();
   }
 
   private ghostReq(): PlacePartRequest {
-    const g = this.selected!;
+    const g = this.machine.ghost!;
     return {
       type: g.type,
       x: g.x,
@@ -418,8 +423,8 @@ export class MachineSim extends Scene {
   }
 
   private evaluateGhost(): void {
-    if (!this.selected || !this.state) return;
-    const g = this.selected;
+    const g = this.machine.ghost;
+    if (!g || !this.state) return;
     const result = validatePlacement(this.ghostReq(), {
       existing: this.state.parts,
       yesterdayPath: this.state.yesterdayPath,
@@ -439,7 +444,7 @@ export class MachineSim extends Scene {
   }
 
   private async confirmPlacement(): Promise<void> {
-    if (!this.selected || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
+    if (!this.machine.selected || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
     const req = this.ghostReq();
     this.showToast('placing…');
     try {
@@ -481,8 +486,8 @@ export class MachineSim extends Scene {
 
   private buildLevelParts(includeGhost: boolean): Part[] {
     const parts = placedToSimParts(this.state?.parts ?? []);
-    if (includeGhost && this.selected) {
-      const g = this.selected;
+    const g = this.machine.ghost;
+    if (includeGhost && g) {
       const ghostPlaced: PlacedPart = {
         id: 'ghost',
         type: g.type,
@@ -505,7 +510,7 @@ export class MachineSim extends Scene {
       seed: DEFAULT_SEED,
       level: { spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, parts: this.buildLevelParts(true) },
     });
-    const tag = this.selected ? ' +ghost' : '';
+    const tag = this.machine.selected ? ' +ghost' : '';
     this.showToast(`test run${tag} · ${result.outcome} · ${hashKeyframes(result.keyframes)}`);
     this.startPlayback(result.keyframes, result.outcome);
   }
@@ -526,7 +531,7 @@ export class MachineSim extends Scene {
 
   private startPlayback(keyframes: Keyframe[], outcome: SimOutcome): void {
     if (keyframes.length === 0) return;
-    if (this.selected) this.cancelPlacement();
+    if (this.machine.selected) this.cancelPlacement();
     this.keyframes = keyframes;
     this.frame = 0;
     this.accumulator = 0;
@@ -604,20 +609,32 @@ export class MachineSim extends Scene {
     return dx * dx + dy * dy;
   }
 
-  /** Fling momentum for the tray after a drag, plus chevron fade. */
-  private updateTrayMomentum(): void {
-    if (!this.trayDragging && Math.abs(this.trayVel) > 0.2) {
-      const next = this.clampTray(this.trayContent.x + this.trayVel);
-      if (next === this.trayContent.x) this.trayVel = 0; // hit a clamp edge
-      this.trayContent.x = next;
-      this.trayVel *= TRAY_FRICTION;
+  /**
+   * Single scroll model: the tray content eases toward trayTargetX every frame.
+   * Drag sets both directly; release flings the target; paging & wheel set the
+   * target. Nothing tweens trayContent.x directly, so nothing fights this loop.
+   */
+  private updateTrayScroll(): void {
+    if (!this.trayDragging) {
+      this.trayContent.x = Phaser.Math.Linear(this.trayContent.x, this.trayTargetX, TRAY_EASE);
     }
     this.updateChevrons();
   }
 
+  /** Ease the (non-portal) ghost toward its target so it never stutters. */
+  private updateGhostLerp(): void {
+    const g = this.machine.ghost;
+    if (!g || !this.ghostView || g.type === 'portal') return;
+    const root = this.ghostView.root;
+    root.x = Phaser.Math.Linear(root.x, this.ghostTarget.x, GHOST_LERP);
+    root.y = Phaser.Math.Linear(root.y, this.ghostTarget.y, GHOST_LERP);
+    root.rotation = Phaser.Math.Linear(root.rotation, this.ghostTarget.rot, GHOST_LERP);
+  }
+
   override update(_time: number, delta: number): void {
     this.updateCamera();
-    this.updateTrayMomentum();
+    this.updateTrayScroll();
+    this.updateGhostLerp();
     if (!this.playing) return;
 
     let eff = delta;
@@ -717,13 +734,17 @@ export class MachineSim extends Scene {
     this.rightChevron = this.makeChevron(1);
   }
 
-  /** A tappable end-of-tray chevron affordance. dir -1 = left, 1 = right. */
+  /**
+   * A tappable end-of-tray chevron. dir -1 = left, 1 = right. Given a 44x44 hit
+   * area and an explicit high depth so it wins hit-testing over the peeking card
+   * beneath it (previously a 32px area under the card let taps hit the card).
+   */
   private makeChevron(dir: number): Phaser.GameObjects.Container {
-    const bg = this.add.circle(0, 0, 16, COLORS.bgDeep, 0.72).setStrokeStyle(1, COLORS.steelDark);
-    const arrow = this.add.text(0, 0, dir < 0 ? '‹' : '›', { fontFamily: 'Arial Black', fontSize: '22px', color: CSS.chalk }).setOrigin(0.5, 0.55);
-    const c = this.add.container(0, 0, [bg, arrow]).setAlpha(0);
-    c.setSize(32, 32);
-    c.setInteractive(new Phaser.Geom.Rectangle(-16, -16, 32, 32), Phaser.Geom.Rectangle.Contains);
+    const bg = this.add.circle(0, 0, 18, COLORS.bgDeep, 0.8).setStrokeStyle(1, COLORS.steelDark);
+    const arrow = this.add.text(0, 0, dir < 0 ? '‹' : '›', { fontFamily: 'Arial Black', fontSize: '24px', color: CSS.chalk }).setOrigin(0.5, 0.55);
+    const c = this.add.container(0, 0, [bg, arrow]).setAlpha(0).setDepth(DEPTH_CHEVRON);
+    c.setSize(44, 44);
+    c.setInteractive(new Phaser.Geom.Rectangle(-22, -22, 44, 44), Phaser.Geom.Rectangle.Contains);
     c.on('pointerup', () => {
       if (this.trayMoved) return; // was a drag, not a tap
       this.pageTray(dir);
@@ -755,10 +776,10 @@ export class MachineSim extends Scene {
     card.setData('glow', glow);
     card.setSize(w, h);
     card.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains);
-    card.on('pointerup', () => {
-      if (this.trayMoved) return;
+    card.on('pointerup', (p: Phaser.Input.Pointer) => {
+      if (this.trayMoved) return; // was a scroll, not a tap
       if (card.getData('affordable') === false) return;
-      this.selectType(type);
+      this.selectType(type, p.wasTouch);
     });
     return card;
   }
@@ -790,52 +811,58 @@ export class MachineSim extends Scene {
   private trayBaseY = 0;
 
   private setupActionButtons(): void {
+    // ACTION_H - 12 = 44 (min touch target height).
     this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 12, COLORS.portalB, () => this.runLocalTest());
     this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 12, 0x8a5cff, () => void this.runOfficial());
+    this.testBtn.container.setDepth(DEPTH_ACTION);
+    this.officialBtn.container.setDepth(DEPTH_ACTION);
   }
 
   private setupPlacePanel(): void {
+    // Panel is 360x176 (half-height PANEL_HALF_H). All controls are >= 44px.
     const panelBg = this.add.graphics();
-    panelBg.fillStyle(COLORS.panel, 0.96).fillRoundedRect(-170, -66, 340, 132, 12);
-    this.costText = this.add.text(0, -48, '', { fontFamily: 'monospace', fontSize: '14px', color: CSS.green }).setOrigin(0.5);
+    panelBg.fillStyle(COLORS.panel, 0.97).fillRoundedRect(-180, -PANEL_HALF_H, 360, PANEL_HALF_H * 2, 14);
+    panelBg.lineStyle(1, COLORS.steelDark, 1).strokeRoundedRect(-180, -PANEL_HALF_H, 360, PANEL_HALF_H * 2, 14);
+    this.costText = this.add.text(0, -64, '', { fontFamily: 'monospace', fontSize: '14px', color: CSS.green }).setOrigin(0.5);
 
-    const rotate = this.makeButton('⟳', 46, 40, COLORS.steelDark, () => this.rotateGhost());
-    const up = this.makeButton('▲', 40, 34, COLORS.steelDark, () => this.nudge(0, -4));
-    const down = this.makeButton('▼', 40, 34, COLORS.steelDark, () => this.nudge(0, 4));
-    const left = this.makeButton('◀', 40, 34, COLORS.steelDark, () => this.nudge(-4, 0));
-    const right = this.makeButton('▶', 40, 34, COLORS.steelDark, () => this.nudge(4, 0));
-    const cancel = this.makeButton('✕ Cancel', 150, 40, COLORS.red, () => this.cancelPlacement());
-    this.confirmBtn = this.makeButton('✓ Confirm', 150, 40, COLORS.green, () => void this.confirmPlacement());
+    // Nudge / rotate row (five 44x44 controls, centered).
+    const rotate = this.makeButton('⟳', 44, 44, COLORS.steelDark, () => this.rotateGhost());
+    const up = this.makeButton('▲', 44, 44, COLORS.steelDark, () => this.nudge(0, -4));
+    const down = this.makeButton('▼', 44, 44, COLORS.steelDark, () => this.nudge(0, 4));
+    const left = this.makeButton('◀', 44, 44, COLORS.steelDark, () => this.nudge(-4, 0));
+    const right = this.makeButton('▶', 44, 44, COLORS.steelDark, () => this.nudge(4, 0));
+    const cancel = this.makeButton('✕ Cancel', 150, 44, COLORS.red, () => this.cancelPlacement());
+    this.confirmBtn = this.makeButton('✓ Confirm', 150, 44, COLORS.green, () => void this.confirmPlacement());
 
-    up.container.setPosition(-96, -12);
-    down.container.setPosition(-96, 26);
-    left.container.setPosition(-136, 7);
-    right.container.setPosition(-56, 7);
-    rotate.container.setPosition(6, 7);
-    cancel.container.setPosition(-80, 48);
-    this.confirmBtn.container.setPosition(88, 48);
+    left.container.setPosition(-100, -14);
+    up.container.setPosition(-50, -14);
+    down.container.setPosition(0, -14);
+    right.container.setPosition(50, -14);
+    rotate.container.setPosition(100, -14);
+    cancel.container.setPosition(-90, 50);
+    this.confirmBtn.container.setPosition(90, 50);
 
     this.placePanel = this.add.container(0, 0, [
       panelBg,
       this.costText,
+      left.container,
       up.container,
       down.container,
-      left.container,
       right.container,
       rotate.container,
       cancel.container,
       this.confirmBtn.container,
     ]);
-    this.placePanel.setVisible(false);
+    this.placePanel.setVisible(false).setDepth(DEPTH_PANEL);
   }
 
   private showPlacePanel(show: boolean): void {
     if (show) {
       this.placePanel.setVisible(true);
-      this.placePanel.y = this.scale.height + 80;
+      this.placePanel.y = this.placePanelHiddenY();
       this.tweens.add({ targets: this.placePanel, y: this.placePanelY, duration: 220, ease: 'Back.out' });
     } else {
-      this.tweens.add({ targets: this.placePanel, y: this.scale.height + 80, duration: 180, onComplete: () => this.placePanel.setVisible(false) });
+      this.tweens.add({ targets: this.placePanel, y: this.placePanelHiddenY(), duration: 180, onComplete: () => this.placePanel.setVisible(false) });
     }
   }
 
@@ -880,21 +907,16 @@ export class MachineSim extends Scene {
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
     // PLACEMENT: pointer is claimed by the board only when a part is selected.
-    if (this.selected) {
+    if (this.machine.selected) {
       if (!this.inBoardZone(p)) return;
-      this.positionGhost(p);
-      const g = this.selected;
-      if (g.type === 'portal' && g.portalStage === 'entry') {
-        // First click/tap drops the ENTRY; keep following to place the EXIT.
-        g.portalStage = 'exit';
-        this.ghostFollowing = true;
+      const { wx, wy, fingerWy, touch } = this.pointerGhostWorld(p);
+      const wasPortalEntry = this.machine.ghost?.type === 'portal' && this.machine.ghost.portalStage === 'entry';
+      this.machine.drop(wx, wy, touch);
+      if (touch) this.drawGuide(wx, fingerWy, wy);
+      else this.guide.clear();
+      this.syncGhost();
+      if (wasPortalEntry && this.machine.ghost?.portalStage === 'exit') {
         this.showToast('now place the EXIT, then Confirm');
-      } else if (p.wasTouch) {
-        // Touch keeps following through the drag.
-        this.ghostFollowing = true;
-      } else {
-        // Mouse: this click "drops" the ghost — it stops chasing the cursor.
-        this.ghostFollowing = false;
       }
       return;
     }
@@ -910,51 +932,54 @@ export class MachineSim extends Scene {
   }
 
   private onPointerMove(p: Phaser.Input.Pointer): void {
-    if (this.selected) {
-      // Follow the pointer only while "following" (mouse hover before a drop,
-      // or an active touch drag) and only over the board.
-      if (this.ghostFollowing && this.inBoardZone(p)) this.positionGhost(p);
+    if (this.machine.selected) {
+      // Reposition only while following (mouse hover pre-drop, or a touch drag)
+      // and only over the board — a locked ghost never chases a stray pointer.
+      if (this.machine.following && this.inBoardZone(p)) {
+        const { wx, wy, fingerWy, touch } = this.pointerGhostWorld(p);
+        this.machine.move(wx, wy);
+        if (touch) this.drawGuide(wx, fingerWy, wy);
+        else this.guide.clear();
+        this.syncGhost();
+      }
       return;
     }
     if (this.trayDragging) {
       const dx = p.x - this.trayStartPointerX;
-      if (Math.abs(dx) > 6) this.trayMoved = true;
+      if (Math.abs(dx) > TAP_SLOP) this.trayMoved = true;
       this.trayVel = p.x - this.trayLastPointerX;
       this.trayLastPointerX = p.x;
       this.trayContent.x = this.clampTray(this.trayStartContentX + dx);
+      this.trayTargetX = this.trayContent.x;
     }
   }
 
   private onPointerUp(_p: Phaser.Input.Pointer): void {
+    if (this.trayDragging) {
+      // Fling: hand the release velocity to the eased scroll target.
+      this.trayTargetX = this.clampTray(this.trayContent.x + this.trayVel * TRAY_FLING);
+    }
     this.trayDragging = false;
   }
 
   private onWheel(dx: number, dy: number): void {
-    if (this.selected) {
+    if (this.machine.selected) {
       // Wheel rotates the ghost (bonus alongside the Rotate button).
-      if (PART_CATALOG[this.selected.type].rotatable) {
-        this.selected.rotation += (dy > 0 ? 1 : -1) * (Math.PI / 24);
-        this.rebuildGhost();
-        this.evaluateGhost();
-      }
+      if (this.machine.rotate((dy > 0 ? 1 : -1) * (Math.PI / 24))) this.syncGhost();
       return;
     }
     // Otherwise scroll the tray (horizontal wheel, or vertical/shift wheel).
     const amt = Math.abs(dx) > Math.abs(dy) ? dx : dy;
-    this.trayVel = 0;
-    this.trayContent.x = this.clampTray(this.trayContent.x - amt * 0.6);
-    this.updateChevrons();
+    this.trayTargetX = this.clampTray(this.trayTargetX - amt * 0.6);
   }
 
-  /** Page the tray by ~3 cards when a chevron is clicked (desktop). */
+  /** Page the tray by ~3 cards when a chevron is clicked. */
   private pageTray(dir: number): void {
-    const target = this.clampTray(this.trayContent.x - dir * CARD_STRIDE * 3);
-    this.trayVel = 0;
-    this.tweens.add({ targets: this.trayContent, x: target, duration: 260, ease: 'Cubic.out', onUpdate: () => this.updateChevrons() });
+    this.trayTargetX = this.clampTray(this.trayTargetX - dir * CARD_STRIDE * 3);
   }
 
   private placePanelScreenTop(): number {
-    return this.selected ? this.placePanelY - 66 : this.scale.height;
+    return this.machine.selected ? this.placePanelY - PANEL_HALF_H : this.scale.height;
   }
 
   private trayMinX(): number {
@@ -969,10 +994,20 @@ export class MachineSim extends Scene {
   private updateChevrons(): void {
     const x = this.trayContent.x;
     // Hidden while placing (the tray is covered by the place panel then).
-    const leftTarget = this.selected || x >= -1 ? 0 : 0.9;
-    const rightTarget = this.selected || x <= this.trayMinX() + 1 ? 0 : 0.9;
-    this.leftChevron.setAlpha(Phaser.Math.Linear(this.leftChevron.alpha, leftTarget, 0.3));
-    this.rightChevron.setAlpha(Phaser.Math.Linear(this.rightChevron.alpha, rightTarget, 0.3));
+    const leftTarget = this.machine.selected || x >= -1 ? 0 : 0.9;
+    const rightTarget = this.machine.selected || x <= this.trayMinX() + 1 ? 0 : 0.9;
+    this.setChevron(this.leftChevron, leftTarget);
+    this.setChevron(this.rightChevron, rightTarget);
+  }
+
+  /**
+   * Ease a chevron's alpha and, crucially, disable its hit area when faded out
+   * so an invisible chevron never swallows a tap meant for the card beneath it.
+   */
+  private setChevron(chevron: Phaser.GameObjects.Container, target: number): void {
+    const a = Phaser.Math.Linear(chevron.alpha, target, 0.3);
+    chevron.setAlpha(a);
+    if (chevron.input) chevron.input.enabled = a > 0.1;
   }
 
   // ======================================================================
@@ -1012,17 +1047,23 @@ export class MachineSim extends Scene {
       card.x = TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
     });
     this.trayContent.x = this.clampTray(this.trayContent.x);
+    this.trayTargetX = this.trayContent.x;
     this.trayMask.clear();
     this.trayMask.fillStyle(0xffffff).fillRect(0, height - TRAY_H, width, TRAY_H);
 
     // Chevron affordances pinned to the tray band edges.
-    this.leftChevron.setPosition(20, this.trayBaseY);
-    this.rightChevron.setPosition(width - 20, this.trayBaseY);
+    this.leftChevron.setPosition(24, this.trayBaseY);
+    this.rightChevron.setPosition(width - 24, this.trayBaseY);
     this.updateChevrons();
 
-    // Place panel hovers just above the tray/actions.
-    this.placePanelY = height - TRAY_H - ACTION_H - 60;
-    this.placePanel.setPosition(width / 2, this.placePanel.visible ? this.placePanelY : height + 80);
+    // Place panel sits just above the action row so the board stays usable and
+    // TEST/OFFICIAL remain tappable during placement.
+    this.placePanelY = height - TRAY_H - ACTION_H - PANEL_HALF_H - 8;
+    this.placePanel.setPosition(width / 2, this.placePanel.visible ? this.placePanelY : this.placePanelHiddenY());
+  }
+
+  private placePanelHiddenY(): number {
+    return this.scale.height + PANEL_HALF_H + 20;
   }
 }
 
