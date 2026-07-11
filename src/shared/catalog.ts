@@ -65,6 +65,22 @@ export const PART_TYPES: PlaceablePartType[] = [
   'anvil',
 ];
 
+/**
+ * The subset of parts players can newly place at launch (hackathon scope).
+ * Exactly five so the tray fits a 375px portrait webview with no scrolling or
+ * chevrons. The client renders only these; the server rejects placement of any
+ * type outside this set (see the place-part route). The full PART_CATALOG is
+ * intentionally retained: accumulated/historical parts must still render and
+ * re-simulate, and the economy rules for every type stay valid — LAUNCH_PARTS
+ * gates only what a player can newly place today, not what the board contains.
+ */
+export const LAUNCH_PARTS: PlaceablePartType[] = ['ramp', 'wall', 'trampoline', 'conveyor', 'fan'];
+
 export function isPlaceableType(value: string): value is PlaceablePartType {
   return Object.prototype.hasOwnProperty.call(PART_CATALOG, value);
+}
+
+/** True if `value` is a part players can newly place at launch. */
+export function isLaunchPart(value: string): value is PlaceablePartType {
+  return (LAUNCH_PARTS as string[]).includes(value);
 }

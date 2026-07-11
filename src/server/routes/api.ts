@@ -16,7 +16,7 @@ import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { DEFAULT_SEED } from '../../shared/sim/constants';
 import { validatePlacement } from '../../shared/economy';
-import { isPlaceableType } from '../../shared/catalog';
+import { isLaunchPart, isPlaceableType } from '../../shared/catalog';
 import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
 import {
@@ -208,6 +208,14 @@ api.post('/place-part', async (c) => {
   if (!isPlaceableType(body.type)) {
     return c.json<PlacePartResponse>(
       { type: 'place-part', status: 'rejected', reason: `unknown part type "${body.type}"` },
+      200
+    );
+  }
+  // Launch scope: only the five launch parts may be newly placed, even though
+  // the catalog (and the economy rules) still recognize every historical type.
+  if (!isLaunchPart(body.type)) {
+    return c.json<PlacePartResponse>(
+      { type: 'place-part', status: 'rejected', reason: `part "${body.type}" is not available` },
       200
     );
   }

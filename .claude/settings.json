@@ -15,7 +15,12 @@
       "Bash(git -C c:/Users/ompan/the-daily-machine log --oneline -15)",
       "Bash(npx tsc *)",
       "Bash(node -e \"const p=require\\('./package.json'\\);console.log\\(JSON.stringify\\(p.scripts,null,1\\)\\)\")",
-      "Bash(npm test *)"
+      "Bash(npm test *)",
+      "Bash(echo \"EXIT: $?\")",
+      "Bash(node --input-type=module)",
+      "Bash(echo \"lint-exit:$?\")",
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)"
     ]
   }
 }

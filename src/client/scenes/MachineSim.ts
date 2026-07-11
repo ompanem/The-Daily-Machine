@@ -13,7 +13,7 @@ import {
   SPAWN,
   GOAL,
 } from '../../shared/sim';
-import { PART_CATALOG, PART_TYPES, type PlaceablePartType } from '../../shared/catalog';
+import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
 import { placedToSimParts, placedToSimPart, type PlacedPart } from '../../shared/placement';
 import { validatePlacement, DAILY_POINTS } from '../../shared/economy';
 import type {
@@ -39,14 +39,15 @@ const DRAG_THRESH = 12; // px before a card press commits to place (vertical) vs
 const TRAY_EASE = 0.2; // tray content eases toward its scroll target each frame
 const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 
-// Tray sizing. Stride is tuned so ~4.5 cards show at 375px (the .5 is the peek).
-const CARD_W = 72;
+// Tray sizing. Sized so all 5 launch cards fit a 375px portrait webview with no
+// scrolling: contentW = 2*EDGE + 5*STRIDE = 371 <= 375, and STRIDE >= CARD_W so
+// adjacent card tap-zones never overlap (verified by the tray-bounds math).
+const CARD_W = 64;
 const CARD_H = 78;
-const CARD_STRIDE = 82;
+const CARD_STRIDE = 71;
 const TRAY_EDGE = 8; // left/right content padding
 
-// Input depths so chevrons/panel win hit-testing over the tray cards beneath.
-const DEPTH_CHEVRON = 6;
+// Input depths so the action row / place panel win hit-testing over the tray.
 const DEPTH_ACTION = 8;
 const DEPTH_PANEL = 20;
 
@@ -125,14 +126,11 @@ export class MachineSim extends Scene {
   private pendingCardType: PlaceablePartType | null = null;
   private dragStartX = 0;
   private dragStartY = 0;
-  private trayMoved = false;
   private trayStartContentX = 0;
   private trayLastPointerX = 0;
   private trayVel = 0;
   private trayTargetX = 0;
   private panelVisible = false;
-  private leftChevron!: Phaser.GameObjects.Container;
-  private rightChevron!: Phaser.GameObjects.Container;
 
   // ui
   private toast!: Phaser.GameObjects.Text;
@@ -540,7 +538,6 @@ export class MachineSim extends Scene {
     this.evaluateGhost();
     this.highlightSelectedCard(type);
     this.syncPanel();
-    this.updateChevrons();
   }
 
   private cancelPlacement(): void {
@@ -554,7 +551,6 @@ export class MachineSim extends Scene {
     this.pendingCardType = null;
     this.syncPanel();
     this.highlightSelectedCard(null);
-    this.updateChevrons();
   }
 
   /** Panel is shown only in the LOCKED state (hidden while dragging/idle). */
@@ -951,7 +947,6 @@ export class MachineSim extends Scene {
     if (this.inputMode !== 'trayScroll') {
       this.trayContent.x = Phaser.Math.Linear(this.trayContent.x, this.trayTargetX, TRAY_EASE);
     }
-    this.updateChevrons();
   }
 
   /**
@@ -1097,37 +1092,15 @@ export class MachineSim extends Scene {
   private setupTray(): void {
     this.trayContent = this.add.container(0, 0);
 
-    PART_TYPES.forEach((type) => {
+    // Launch scope: the tray renders only the five launch parts. They fit 375px
+    // without scrolling, so there are no chevrons — the row is centered and
+    // locked (see clampTray). No geometry mask: Phaser 4 WebGL no-ops setMask,
+    // and nothing overflows to clip anyway.
+    LAUNCH_PARTS.forEach((type) => {
       const card = this.makeCard(type);
       this.cards.push(card);
       this.trayContent.add(card);
     });
-
-    // No geometry mask: Phaser 4 WebGL doesn't support container.setMask (it
-    // warns and no-ops). The tray band is full width and cards only scroll
-    // horizontally, so cards leaving either end are already clipped by the
-    // canvas edge — the mask was doing nothing here.
-
-    this.leftChevron = this.makeChevron(-1);
-    this.rightChevron = this.makeChevron(1);
-  }
-
-  /**
-   * A tappable end-of-tray chevron. dir -1 = left, 1 = right. Given a 44x44 hit
-   * area and an explicit high depth so it wins hit-testing over the peeking card
-   * beneath it (previously a 32px area under the card let taps hit the card).
-   */
-  private makeChevron(dir: number): Phaser.GameObjects.Container {
-    const bg = this.add.circle(0, 0, 18, COLORS.bgDeep, 0.8).setStrokeStyle(1, COLORS.steelDark);
-    const arrow = this.add.text(0, 0, dir < 0 ? '‹' : '›', { fontFamily: 'Arial Black', fontSize: '24px', color: CSS.chalk }).setOrigin(0.5, 0.55);
-    const c = this.add.container(0, 0, [bg, arrow]).setAlpha(0).setDepth(DEPTH_CHEVRON);
-    c.setSize(44, 44);
-    c.setInteractive(new Phaser.Geom.Rectangle(-22, -22, 44, 44), Phaser.Geom.Rectangle.Contains);
-    c.on('pointerup', () => {
-      if (this.trayMoved) return; // was a drag, not a tap
-      this.pageTray(dir);
-    });
-    return c;
   }
 
   private makeCard(type: PlaceablePartType): Phaser.GameObjects.Container {
@@ -1342,8 +1315,8 @@ export class MachineSim extends Scene {
    * Toggle the hit areas of every interactive descendant of a show/hide-able
    * group, so a hidden (or sliding-away) panel never swallows a tap meant for
    * the tray/buttons beneath it. Call with `false` when the group hides and
-   * `true` when it shows — symmetric with visibility. (Chevrons self-guard in
-   * setChevron; this covers the place panel and dev panel.)
+   * `true` when it shows — symmetric with visibility. Covers the place panel
+   * and dev panel (the tray has no interactive children).
    */
   private setGroupInteractive(root: Phaser.GameObjects.Container, enabled: boolean): void {
     const walk = (obj: Phaser.GameObjects.GameObject): void => {
@@ -1377,8 +1350,6 @@ export class MachineSim extends Scene {
     }
     // IDLE: figure out what the tray-band press is for.
     if (p.y <= this.scale.height - TRAY_H) return;
-    this.trayMoved = false;
-    if (this.overChevron(p)) return; // let the chevron's own handler page it
 
     this.dragStartX = p.x;
     this.dragStartY = p.y;
@@ -1461,7 +1432,6 @@ export class MachineSim extends Scene {
   }
 
   private trayScrollTo(p: Phaser.Input.Pointer): void {
-    this.trayMoved = true;
     this.trayVel = p.x - this.trayLastPointerX;
     this.trayLastPointerX = p.x;
     this.trayContent.x = this.clampTray(this.trayStartContentX + (p.x - this.dragStartX));
@@ -1495,48 +1465,22 @@ export class MachineSim extends Scene {
     return null;
   }
 
-  private overChevron(p: Phaser.Input.Pointer): boolean {
-    const near = (c: Phaser.GameObjects.Container): boolean =>
-      c.alpha > 0.1 && Math.abs(p.x - c.x) <= 24 && Math.abs(p.y - c.y) <= 24;
-    return near(this.leftChevron) || near(this.rightChevron);
-  }
-
-  /** Page the tray by ~3 cards when a chevron is tapped. */
-  private pageTray(dir: number): void {
-    this.trayTargetX = this.clampTray(this.trayTargetX - dir * CARD_STRIDE * 3);
-  }
-
   /** Board region excludes the place panel only while it's actually shown. */
   private placePanelScreenTop(): number {
     return this.panelVisible ? this.placePanelY - PANEL_HALF_H : this.scale.height;
   }
 
-  private trayMinX(): number {
-    const contentW = TRAY_EDGE * 2 + this.cards.length * CARD_STRIDE;
-    return Math.min(0, this.scale.width - contentW);
-  }
-
-  private clampTray(x: number): number {
-    return Phaser.Math.Clamp(x, this.trayMinX(), 0);
-  }
-
-  private updateChevrons(): void {
-    const x = this.trayContent.x;
-    // Hidden while placing (the tray is covered by the place panel then).
-    const leftTarget = this.machine.selected || x >= -1 ? 0 : 0.9;
-    const rightTarget = this.machine.selected || x <= this.trayMinX() + 1 ? 0 : 0.9;
-    this.setChevron(this.leftChevron, leftTarget);
-    this.setChevron(this.rightChevron, rightTarget);
-  }
-
   /**
-   * Ease a chevron's alpha and, crucially, disable its hit area when faded out
-   * so an invisible chevron never swallows a tap meant for the card beneath it.
+   * Resting x for the tray content. The five launch cards are narrower than a
+   * 375px webview, so there is nothing to scroll: the row is centered and
+   * locked, which also makes the (now inert) drag/fling scroll paths no-ops.
+   * The clamp arm only engages on a viewport narrower than the content — a
+   * sub-375px fallback where drag-scroll still works, just without chevrons.
    */
-  private setChevron(chevron: Phaser.GameObjects.Container, target: number): void {
-    const a = Phaser.Math.Linear(chevron.alpha, target, 0.3);
-    chevron.setAlpha(a);
-    if (chevron.input) chevron.input.enabled = a > 0.1;
+  private clampTray(x: number): number {
+    const contentW = TRAY_EDGE * 2 + this.cards.length * CARD_STRIDE;
+    if (contentW <= this.scale.width) return Math.round((this.scale.width - contentW) / 2);
+    return Phaser.Math.Clamp(x, this.scale.width - contentW, 0);
   }
 
   // ======================================================================
@@ -1574,7 +1518,7 @@ export class MachineSim extends Scene {
 
     // Tray band along the bottom. Cards are children of trayContent (at
     // trayBaseY); only their x is laid out here — y (lift) is set on selection.
-    // Stride is fixed so ~4.5 cards show at 375px (the half-card is the peek).
+    // All five launch cards fit without scrolling; clampTray centers the row.
     this.trayBaseY = height - TRAY_H / 2;
     this.trayContent.y = this.trayBaseY;
     this.cards.forEach((card, i) => {
@@ -1582,11 +1526,6 @@ export class MachineSim extends Scene {
     });
     this.trayContent.x = this.clampTray(this.trayContent.x);
     this.trayTargetX = this.trayContent.x;
-
-    // Chevron affordances pinned to the tray band edges.
-    this.leftChevron.setPosition(24, this.trayBaseY);
-    this.rightChevron.setPosition(width - 24, this.trayBaseY);
-    this.updateChevrons();
 
     // Place panel sits just above the action row so the board stays usable and
     // TEST/OFFICIAL remain tappable during placement.
