@@ -448,17 +448,26 @@ export class MachineSim extends Scene {
         visible?: boolean;
         alpha?: number;
         list?: Phaser.GameObjects.GameObject[];
+        displayOriginX?: number;
+        displayOriginY?: number;
         getWorldTransformMatrix?: (t?: Phaser.GameObjects.Components.TransformMatrix) => Phaser.GameObjects.Components.TransformMatrix;
       };
       const selfVisible = ancestorsVisible && any.visible !== false && (any.alpha ?? 1) > 0;
       const hitArea = any.input?.hitArea as Phaser.Geom.Rectangle | undefined;
       if (any.input?.enabled && hitArea instanceof Phaser.Geom.Rectangle && any.getWorldTransformMatrix) {
         any.getWorldTransformMatrix(mat);
+        // Phaser's hit-test adds displayOrigin to the local pointer before the
+        // hitArea test, so the region actually tested is the hitArea translated
+        // by -displayOrigin (in the object's position-centered local space).
+        // Subtract it here so the drawn rect is the TRUE tappable region — not
+        // the raw hitArea, which would hide exactly the offset bug we hunt.
+        const dox = any.displayOriginX ?? 0;
+        const doy = any.displayOriginY ?? 0;
         const corners: [number, number][] = [
-          [hitArea.x, hitArea.y],
-          [hitArea.x + hitArea.width, hitArea.y],
-          [hitArea.x + hitArea.width, hitArea.y + hitArea.height],
-          [hitArea.x, hitArea.y + hitArea.height],
+          [hitArea.x - dox, hitArea.y - doy],
+          [hitArea.x + hitArea.width - dox, hitArea.y - doy],
+          [hitArea.x + hitArea.width - dox, hitArea.y + hitArea.height - doy],
+          [hitArea.x - dox, hitArea.y + hitArea.height - doy],
         ];
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         const pts = corners.map(([x, y]) => {
@@ -1174,7 +1183,9 @@ export class MachineSim extends Scene {
     const icon = this.add.text(0, 0, '🛠', { fontSize: '18px' }).setOrigin(0.5);
     this.devToggle = this.add.container(0, 0, [bg, icon]).setDepth(DEPTH_PANEL + 1);
     this.devToggle.setSize(44, 44);
-    this.devToggle.setInteractive(new Phaser.Geom.Rectangle(-22, -22, 44, 44), Phaser.Geom.Rectangle.Contains);
+    // Top-left origin hit area (see makeButton): Phaser adds displayOrigin, so a
+    // centered rect would leave only a quadrant of the 🛠 toggle tappable.
+    this.devToggle.setInteractive(new Phaser.Geom.Rectangle(0, 0, 44, 44), Phaser.Geom.Rectangle.Contains);
     this.devToggle.on('pointerup', () => this.toggleDevPanel());
 
     const reset = this.makeButton('Reset points', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-points'));
@@ -1290,7 +1301,14 @@ export class MachineSim extends Scene {
     const container = this.add.container(0, 0, [bg, darken, txt]);
     container.setSize(w, h);
     container.setData('enabled', true);
-    container.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains);
+    // The hit area MUST use top-left origin (0,0,w,h), NOT centered (-w/2,-h/2).
+    // Phaser's input hit-test adds the object's displayOrigin (w/2, h/2 for a
+    // sized container) to the local pointer before testing the hitArea — so a
+    // centered rect shifts the effective hit region by half the button, leaving
+    // only the top-left quadrant tappable. Top-left origin cancels the shift and
+    // makes the hit region coincide exactly with the centered visual (proven in
+    // the tray/button-bounds math). This matches Phaser's own default hitArea.
+    container.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains);
     const press = (on: boolean): void => {
       if (container.getData('enabled') === false) return;
       container.setScale(on ? 0.95 : 1);
