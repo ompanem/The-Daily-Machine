@@ -9,7 +9,9 @@
       "Bash(grep -rn \"getParts\\\\|getAllParts\\\\|partsKey\\\\|machine:\\\\${\" src/)",
       "Bash(xargs grep -l \"scheduler\\\\|crontab\\\\|cron\")",
       "Bash(python -)",
-      "Bash(node -e \"try { require\\('phaser'\\); console.log\\('phaser import OK in node'\\); } catch\\(e\\){ console.log\\('phaser import FAILS in node:', e.message.split\\('\\\\n'\\)[0]\\); }\")"
+      "Bash(node -e \"try { require\\('phaser'\\); console.log\\('phaser import OK in node'\\); } catch\\(e\\){ console.log\\('phaser import FAILS in node:', e.message.split\\('\\\\n'\\)[0]\\); }\")",
+      "Bash(grep -n \"setVisible\\(false\\);\\\\s*$\" src/client/scenes/MachineSim.ts)",
+      "Bash(grep -n \"// Screen-space degree readout\" src/client/scenes/MachineSim.ts)"
     ]
   }
 }

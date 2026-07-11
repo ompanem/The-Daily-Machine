@@ -50,6 +50,10 @@ const DEPTH_CHEVRON = 6;
 const DEPTH_ACTION = 8;
 const DEPTH_PANEL = 20;
 
+// DEV TOOLS (remove before submission): perf overlay (FPS + input→handler
+// latency) and per-fetch duration logging, to diagnose input latency.
+const DEV_PERF = true;
+
 type PlacedView = {
   view: PartView;
   type: PlaceablePartType;
@@ -130,10 +134,14 @@ export class MachineSim extends Scene {
   private nextRunUtc = 0;
   private lastBannerSec = -1;
   private tweenLeakFrame = 0;
+
+  // DEV perf instrumentation
+  private perfText!: Phaser.GameObjects.Text;
+  private lastInputLatency = 0;
+  private optimisticSeq = 0;
   private pointsChipText!: Phaser.GameObjects.Text;
   private dayChipText!: Phaser.GameObjects.Text;
   private trayContent!: Phaser.GameObjects.Container;
-  private trayMask!: Phaser.GameObjects.Graphics;
   private cards: Phaser.GameObjects.Container[] = [];
   private placePanel!: Phaser.GameObjects.Container;
   private costText!: Phaser.GameObjects.Text;
@@ -273,7 +281,7 @@ export class MachineSim extends Scene {
 
   private async loadState(): Promise<void> {
     try {
-      const res = await fetch('/api/machine-state');
+      const res = await this.timedFetch('/api/machine-state');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       this.state = (await res.json()) as MachineStateResponse;
     } catch (err) {
@@ -288,26 +296,39 @@ export class MachineSim extends Scene {
   private redrawParts(): void {
     for (const pv of this.placedViews) pv.view.destroy();
     this.placedViews = [];
-    for (const part of this.state?.parts ?? []) {
-      const view = buildPartView(this, part.type, {
-        x: part.x,
-        y: part.y,
-        rotation: part.rotation,
-        ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
-        ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
-      });
-      this.partsLayer.add(view.root);
-      this.placedViews.push({
-        view,
-        type: part.type,
-        x: part.x,
-        y: part.y,
-        ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
-        ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
-        footprint: PART_CATALOG[part.type].footprintRadius,
-        cooldown: 0,
-        triggered: false,
-      });
+    for (const part of this.state?.parts ?? []) this.addPartView(part);
+  }
+
+  /** Build + register the view for one part (used by redraw and optimistic add). */
+  private addPartView(part: PlacedPart): void {
+    const view = buildPartView(this, part.type, {
+      x: part.x,
+      y: part.y,
+      rotation: part.rotation,
+      ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
+      ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
+    });
+    this.partsLayer.add(view.root);
+    this.placedViews.push({
+      view,
+      type: part.type,
+      x: part.x,
+      y: part.y,
+      ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
+      ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
+      footprint: PART_CATALOG[part.type].footprintRadius,
+      cooldown: 0,
+      triggered: false,
+    });
+  }
+
+  /** fetch() wrapper that logs request duration when DEV_PERF is on. */
+  private async timedFetch(url: string, opts?: RequestInit): Promise<Response> {
+    const t0 = performance.now();
+    try {
+      return await fetch(url, opts);
+    } finally {
+      if (DEV_PERF) console.log(`[fetch] ${url} ${(performance.now() - t0).toFixed(0)}ms`);
     }
   }
 
@@ -320,7 +341,7 @@ export class MachineSim extends Scene {
 
   private async loadDailyReport(): Promise<void> {
     try {
-      const res = await fetch('/api/daily-report');
+      const res = await this.timedFetch('/api/daily-report');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as DailyReportResponse;
       this.dailyReport = data.report;
@@ -366,7 +387,15 @@ export class MachineSim extends Scene {
    * ~120 active tweens; warn loudly (once per ~4s) if it balloons.
    */
   private checkTweenLeak(): void {
-    if (++this.tweenLeakFrame % 240 !== 0) return;
+    this.tweenLeakFrame++;
+    if (DEV_PERF && this.tweenLeakFrame % 15 === 0) {
+      const active = this.tweens.getTweens().length;
+      const fps = Math.round(this.game.loop.actualFps);
+      this.perfText.setText(
+        `FPS ${fps} · in→handler ${this.lastInputLatency.toFixed(0)}ms · tweens ${active}`
+      );
+    }
+    if (this.tweenLeakFrame % 240 !== 0) return;
     const active = this.tweens.getTweens().length;
     if (active > 400) {
       console.warn(
@@ -587,32 +616,85 @@ export class MachineSim extends Scene {
     }
   }
 
+  /**
+   * OPTIMISTIC confirm: the part appears and is debited INSTANTLY, then the POST
+   * reconciles in the background — so placement never waits ~2s on the Devvit
+   * round-trip. On rejection/failure we roll the board + points back and toast.
+   */
   private async confirmPlacement(): Promise<void> {
-    if (!this.machine.selected || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
+    const g = this.machine.ghost;
+    if (!g || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
     const req = this.ghostReq();
-    this.showToast('placing…');
+
+    // Local validation gives us the cost for the optimistic debit.
+    const check = validatePlacement(req, {
+      existing: this.state.parts,
+      yesterdayPath: this.state.yesterdayPath,
+      pointsSpent: this.state.dailyPoints - this.state.remainingPoints,
+      portalCountToday: this.state.portalsPlacedToday,
+    });
+    if (!check.ok) {
+      this.showToast(`can't place: ${check.reason}`);
+      return;
+    }
+
+    // Apply locally, immediately.
+    const optimistic: PlacedPart = {
+      id: `optimistic-${++this.optimisticSeq}`,
+      type: g.type,
+      x: g.x,
+      y: g.y,
+      rotation: g.rotation,
+      authorUserId: 'me',
+      authorUsername: 'you',
+      placedDay: this.state.day,
+      ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
+      ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
+    };
+    const prevState = this.state;
+    this.state = {
+      ...prevState,
+      parts: [...prevState.parts, optimistic],
+      remainingPoints: prevState.remainingPoints - check.cost,
+      portalsPlacedToday: prevState.portalsPlacedToday + (g.type === 'portal' ? 1 : 0),
+    };
+    this.cancelPlacement();
+    this.addPartView(optimistic);
+    this.landPart(optimistic);
+    this.refreshTray();
+    this.updateHud();
+    this.showToast(`placed ${req.type} for ${check.cost} pts`);
+
+    // Reconcile with the server in the background.
     try {
-      const res = await fetch('/api/place-part', {
+      const res = await this.timedFetch('/api/place-part', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(req),
       });
       const data = (await res.json()) as PlacePartResponse;
       if (data.status === 'ok') {
+        // Authoritative state; the optimistic view already matches its position,
+        // so just adopt the numbers (no redraw = no flash).
         this.state = data.state;
-        this.cancelPlacement();
-        this.redrawParts();
         this.refreshTray();
         this.updateHud();
-        this.landPart(data.placed);
-        this.showToast(`placed ${req.type} for ${data.cost} pts`);
       } else {
-        this.showToast(`rejected: ${data.reason}`);
+        this.rollbackPlacement(prevState, `rejected: ${data.reason}`);
       }
     } catch (err) {
       console.error('place-part failed:', err);
-      this.showToast('placement failed (server unavailable)');
+      this.rollbackPlacement(prevState, 'placement failed — rolled back');
     }
+  }
+
+  /** Undo an optimistic placement: restore prior state + board, toast why. */
+  private rollbackPlacement(prevState: MachineStateResponse, msg: string): void {
+    this.state = prevState;
+    this.redrawParts(); // rebuild from restored parts (drops the optimistic one)
+    this.refreshTray();
+    this.updateHud();
+    this.showToast(msg);
   }
 
   /** Thunk: the freshly placed part bounces in with a dust puff. */
@@ -662,7 +744,7 @@ export class MachineSim extends Scene {
   private async runOfficial(): Promise<void> {
     this.showToast('fetching official run…');
     try {
-      const res = await fetch('/api/official-run');
+      const res = await this.timedFetch('/api/official-run');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { keyframes: Keyframe[]; outcome: SimOutcome; cached: boolean };
       this.showToast(`official · ${data.cached ? 'cached' : 'fresh'} · ${data.outcome}`);
@@ -885,13 +967,19 @@ export class MachineSim extends Scene {
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_PANEL)
       .setVisible(false);
+
+    // DEV perf overlay (top-left, below HUD): FPS + input→handler latency.
+    this.perfText = this.add
+      .text(10, HUD_H + 26, '', { fontFamily: 'monospace', fontSize: '11px', color: '#7CFC00', backgroundColor: '#000000aa', padding: { x: 4, y: 2 } })
+      .setOrigin(0, 0)
+      .setDepth(DEPTH_PANEL + 2)
+      .setVisible(DEV_PERF);
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
 
   private setupTray(): void {
     this.trayContent = this.add.container(0, 0);
-    this.trayMask = this.add.graphics().setVisible(false);
 
     PART_TYPES.forEach((type) => {
       const card = this.makeCard(type);
@@ -899,8 +987,10 @@ export class MachineSim extends Scene {
       this.trayContent.add(card);
     });
 
-    const mask = this.trayMask.createGeometryMask();
-    this.trayContent.setMask(mask);
+    // No geometry mask: Phaser 4 WebGL doesn't support container.setMask (it
+    // warns and no-ops). The tray band is full width and cards only scroll
+    // horizontally, so cards leaving either end are already clipped by the
+    // canvas edge — the mask was doing nothing here.
 
     this.leftChevron = this.makeChevron(-1);
     this.rightChevron = this.makeChevron(1);
@@ -1015,7 +1105,7 @@ export class MachineSim extends Scene {
 
   private async runDevAction(action: 'reset-points' | 'clear-board'): Promise<void> {
     try {
-      const res = await fetch(`/api/dev/${action}`, { method: 'POST' });
+      const res = await this.timedFetch(`/api/dev/${action}`, { method: 'POST' });
       if (res.status === 403) {
         this.showToast('dev: moderators only');
         return;
@@ -1131,6 +1221,9 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
+    // DEV: measure browser-event → handler latency (reveals input starvation).
+    if (DEV_PERF && p.event) this.lastInputLatency = performance.now() - p.event.timeStamp;
+
     // SELECTED: pressing on/near the locked ghost grabs it to drag again.
     if (this.machine.selected) {
       if (this.machine.locked && this.inBoardZone(p) && this.pointerNearGhost(p)) {
@@ -1348,8 +1441,6 @@ export class MachineSim extends Scene {
     });
     this.trayContent.x = this.clampTray(this.trayContent.x);
     this.trayTargetX = this.trayContent.x;
-    this.trayMask.clear();
-    this.trayMask.fillStyle(0xffffff).fillRect(0, height - TRAY_H, width, TRAY_H);
 
     // Chevron affordances pinned to the tray band edges.
     this.leftChevron.setPosition(24, this.trayBaseY);
