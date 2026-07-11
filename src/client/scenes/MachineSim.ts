@@ -134,6 +134,11 @@ export class MachineSim extends Scene {
   private testBtn!: Btn;
   private officialBtn!: Btn;
 
+  // --- DEV TOOLS (remove before submission) ---
+  private devToggle!: Phaser.GameObjects.Container;
+  private devPanel!: Phaser.GameObjects.Container;
+  private devOpen = false;
+
   // particles
   private dust!: Phaser.GameObjects.Particles.ParticleEmitter;
   private confetti!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -177,6 +182,7 @@ export class MachineSim extends Scene {
     this.setupTray();
     this.setupPlacePanel();
     this.setupActionButtons();
+    this.setupDevPanel();
 
     this.refreshLayout();
     this.scale.on('resize', () => this.refreshLayout());
@@ -885,6 +891,53 @@ export class MachineSim extends Scene {
     this.officialBtn.container.setDepth(DEPTH_ACTION);
   }
 
+  // --- DEV TOOLS (remove before submission) --------------------------------
+  // A 🛠 toggle in the HUD corner expanding to Reset points / Clear board,
+  // hitting the moderator-guarded /api/dev/* endpoints for fast iteration.
+
+  private setupDevPanel(): void {
+    const bg = this.add.circle(0, 0, 18, COLORS.panel, 0.95).setStrokeStyle(1, COLORS.steelDark);
+    const icon = this.add.text(0, 0, '🛠', { fontSize: '18px' }).setOrigin(0.5);
+    this.devToggle = this.add.container(0, 0, [bg, icon]).setDepth(DEPTH_PANEL + 1);
+    this.devToggle.setSize(44, 44);
+    this.devToggle.setInteractive(new Phaser.Geom.Rectangle(-22, -22, 44, 44), Phaser.Geom.Rectangle.Contains);
+    this.devToggle.on('pointerup', () => this.toggleDevPanel());
+
+    const reset = this.makeButton('Reset points', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-points'));
+    const clear = this.makeButton('Clear board', 132, 40, COLORS.red, () => void this.runDevAction('clear-board'));
+    reset.container.setPosition(0, 0);
+    clear.container.setPosition(0, 46);
+    this.devPanel = this.add
+      .container(0, 0, [reset.container, clear.container])
+      .setDepth(DEPTH_PANEL + 1)
+      .setVisible(false);
+  }
+
+  private toggleDevPanel(): void {
+    this.devOpen = !this.devOpen;
+    this.devPanel.setVisible(this.devOpen);
+  }
+
+  private async runDevAction(action: 'reset-points' | 'clear-board'): Promise<void> {
+    try {
+      const res = await fetch(`/api/dev/${action}`, { method: 'POST' });
+      if (res.status === 403) {
+        this.showToast('dev: moderators only');
+        return;
+      }
+      if (!res.ok) {
+        this.showToast('dev: action failed');
+        return;
+      }
+      this.showToast(action === 'reset-points' ? 'dev: points reset' : 'dev: board cleared');
+      await this.loadState(); // re-fetch machine-state so the scene updates now
+      if (this.machine.selected) this.evaluateGhost();
+    } catch (err) {
+      console.error(`dev ${action} failed:`, err);
+      this.showToast('dev: action failed (server?)');
+    }
+  }
+
   private setupPlacePanel(): void {
     // Panel is 360x176 (half-height PANEL_HALF_H). All controls are >= 44px.
     const panelBg = this.add.graphics();
@@ -1179,6 +1232,10 @@ export class MachineSim extends Scene {
     this.dayChipRight.fillStyle(COLORS.panel, 0.9).fillRoundedRect(width - 200, 7, 192, HUD_H - 14, 8);
     this.dayChipText.setPosition(width - 16, HUD_H / 2);
     this.toast.setPosition(width / 2, HUD_H + 8);
+
+    // DEV TOOLS (remove before submission): 🛠 toggle + panel, top-right corner.
+    this.devToggle.setPosition(width - 26, HUD_H + 26);
+    this.devPanel.setPosition(width - 82, HUD_H + 64);
 
     // Action buttons row (just above the tray).
     const actionY = height - TRAY_H - ACTION_H / 2;

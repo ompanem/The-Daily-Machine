@@ -18,12 +18,14 @@ import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
 import {
   buildMachineState,
+  clearBoard,
   commitPlacement,
   getParts,
   getPointsSpent,
   getPortalCount,
   getYesterdayPath,
   nextPartId,
+  resetUserBudget,
   storeOfficialPath,
 } from '../core/machine';
 
@@ -234,4 +236,42 @@ api.post('/place-part', async (c) => {
     cost: result.cost,
     state,
   });
+});
+
+// --- DEV TOOLS (remove before submission) --------------------------------
+// In-scene dev actions mirroring the post ··· menu items, so placement can be
+// tested without the slow menu round-trip. Moderator-only (403 otherwise).
+
+/** True if the requesting user is a moderator of this subreddit. */
+async function isRequestingUserModerator(): Promise<boolean> {
+  const { subredditName } = context;
+  const username = await reddit.getCurrentUsername();
+  if (!subredditName || !username) return false;
+  const mods = await reddit.getModerators({ subredditName, username });
+  const list = await mods.all();
+  return list.some((m) => m.username === username);
+}
+
+api.post('/dev/reset-points', async (c) => {
+  const { postId, userId } = context;
+  if (!postId || !userId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'no post/user context' }, 400);
+  }
+  if (!(await isRequestingUserModerator())) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
+  }
+  await resetUserBudget(postId, utcDayKey(), userId);
+  return c.json({ status: 'ok', message: 'points reset' });
+});
+
+api.post('/dev/clear-board', async (c) => {
+  const { postId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'no post context' }, 400);
+  }
+  if (!(await isRequestingUserModerator())) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
+  }
+  await clearBoard(postId, utcDayKey());
+  return c.json({ status: 'ok', message: 'board cleared' });
 });
