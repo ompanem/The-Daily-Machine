@@ -11,11 +11,8 @@ import type {
   MachineVersionResponse,
   DailyReportResponse,
 } from '../../shared/api';
-import { getReport } from '../core/dailyRun';
+import { getReport, officialRunRecord, simulateOfficial } from '../core/dailyRun';
 import { previousUtcDayKey } from '../../shared/day';
-import { simulate } from '../../shared/sim/simulate';
-import { hashKeyframes } from '../../shared/sim/hash';
-import { DEFAULT_SEED } from '../../shared/sim/constants';
 import { findOverlappingPart, validatePlacement } from '../../shared/economy';
 import { isLaunchPart, isPlaceableType } from '../../shared/catalog';
 import type { PlacedPart } from '../../shared/placement';
@@ -141,22 +138,24 @@ api.get('/official-run', async (c) => {
 
   const stored = await redis.get(key);
   if (stored) {
-    const run = JSON.parse(stored) as Omit<OfficialRunResponse, 'cached'>;
-    return c.json<OfficialRunResponse>({ ...run, cached: true });
+    const run = JSON.parse(stored) as Partial<Omit<OfficialRunResponse, 'cached'>>;
+    // Serve the cache only if it's the NEW format (has day + partCount). Runs
+    // written by the old buggy code (empty default level, no board) lack these
+    // fields — fall through and recompute so a stale wrong run self-heals.
+    if (run.day && run.partCount !== undefined && run.keyframes) {
+      return c.json<OfficialRunResponse>({ ...(run as Omit<OfficialRunResponse, 'cached'>), cached: true });
+    }
   }
 
-  const result = simulate({ seed: DEFAULT_SEED });
-  const run: Omit<OfficialRunResponse, 'cached'> = {
-    type: 'official-run',
-    postId,
-    seed: result.seed,
-    outcome: result.outcome,
-    hash: hashKeyframes(result.keyframes),
-    keyframes: result.keyframes,
-  };
+  // No stored run yet (before the first daily job): simulate the CURRENT board
+  // via the SAME authoritative path the daily job uses — level scaffolding +
+  // every placed part — never the empty default level. Cache it so all viewers
+  // replay identical keyframes.
+  const day = utcDayKey();
+  const { result, placed } = await simulateOfficial(postId, day);
+  const run = officialRunRecord(postId, day, result, placed.length);
   await redis.set(key, JSON.stringify(run));
-  // Record the path so placement near it can be priced (proximity multiplier).
-  await storeOfficialPath(postId, utcDayKey(), result.keyframes);
+  await storeOfficialPath(postId, day, result.keyframes); // proximity corridor
 
   return c.json<OfficialRunResponse>({ ...run, cached: false });
 });

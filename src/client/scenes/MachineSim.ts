@@ -1,10 +1,9 @@
 import { Scene } from 'phaser';
 import * as Phaser from 'phaser';
-import type { Keyframe, Part, SimOutcome } from '../../shared/sim/types';
+import type { Keyframe, SimOutcome } from '../../shared/sim/types';
 import {
   simulate,
   hashKeyframes,
-  DEFAULT_SEED,
   FIXED_DELTA_MS,
   WORLD_WIDTH,
   WORLD_HEIGHT,
@@ -12,13 +11,17 @@ import {
   GOAL_RADIUS,
   SPAWN,
   GOAL,
+  getLevel,
+  buildRunLevel,
+  seedForDay,
 } from '../../shared/sim';
 import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
-import { placedToSimParts, placedToSimPart, type PlacedPart } from '../../shared/placement';
+import { type PlacedPart } from '../../shared/placement';
 import { validatePlacement, DAILY_POINTS } from '../../shared/economy';
 import type {
   MachineStateResponse,
   MachineVersionResponse,
+  OfficialRunResponse,
   PlacePartRequest,
   PlacePartResponse,
   DailyReportResponse,
@@ -763,13 +766,32 @@ export class MachineSim extends Scene {
     }
     this.handle.setVisible(e.rotatable).setPosition(0, handleY);
     if (this.handle.input) this.handle.input.enabled = e.rotatable;
+    // The degree readout is no longer persistent — it flashes briefly on each 15°
+    // snap (see flashSnapDegree). The handle position itself communicates angle.
+  }
 
-    if (this.inputMode === 'rotating') {
-      const deg = (((Math.round((g.rotation * 180) / Math.PI) % 360) + 360) % 360).toString();
-      this.rotText.setText(`${deg}°`).setVisible(true).setPosition(sx, sy + handleY - 20);
-    } else {
-      this.rotText.setVisible(false);
-    }
+  /** Briefly flash the snapped angle above the part, then fade — no persistent text. */
+  private flashSnapDegree(rad: number): void {
+    const g = this.machine.ghost;
+    if (!g) return;
+    const e = PART_CATALOG[g.type];
+    const sx = this.cam.ox + g.x * this.cam.scale;
+    const sy = this.cam.oy + g.y * this.cam.scale;
+    const halfH = (e.height / 2) * this.cam.scale + RING_PAD;
+    const deg = ((Math.round((rad * 180) / Math.PI) % 360) + 360) % 360;
+    this.rotText
+      .setText(`${deg}°`)
+      .setPosition(sx, sy - (halfH + HANDLE_STEM + HANDLE_R + 16))
+      .setVisible(true)
+      .setAlpha(1);
+    this.tweens.killTweensOf(this.rotText);
+    this.tweens.add({
+      targets: this.rotText,
+      alpha: 0,
+      delay: 250,
+      duration: 450,
+      onComplete: () => this.rotText.setVisible(false),
+    });
   }
 
   // --- floating confirm/cancel chips --------------------------------------
@@ -1110,31 +1132,37 @@ export class MachineSim extends Scene {
   // simulation / playback
   // ======================================================================
 
-  private buildLevelParts(includeGhost: boolean): Part[] {
-    const parts = placedToSimParts(this.state?.parts ?? []);
+  /** The live ghost as a PlacedPart (test runs only), or null. */
+  private ghostAsPlaced(): PlacedPart | null {
     const g = this.machine.ghost;
-    if (includeGhost && g) {
-      const ghostPlaced: PlacedPart = {
-        id: 'ghost',
-        type: g.type,
-        x: g.x,
-        y: g.y,
-        rotation: g.rotation,
-        authorUserId: 'me',
-        authorUsername: 'me',
-        placedDay: this.state?.day ?? 'preview',
-        ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
-        ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
-      };
-      parts.push(placedToSimPart(ghostPlaced));
-    }
-    return parts;
+    if (!g) return null;
+    return {
+      id: 'ghost',
+      type: g.type,
+      x: g.x,
+      y: g.y,
+      rotation: g.rotation,
+      authorUserId: 'me',
+      authorUsername: 'me',
+      placedDay: this.state?.day ?? 'preview',
+      ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
+      ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
+    };
   }
 
+  /**
+   * A private preview run of the CURRENT board (+ the ghost being placed). Uses
+   * the SAME shared level/seed builders as the official run so a test run is a
+   * faithful preview — the client sim and server sim now feed identical inputs
+   * to simulate() (the test-vs-official "floating" bug was three different input
+   * sets: this path, the daily job, and the on-demand endpoint).
+   */
   private runLocalTest(): void {
+    const level = getLevel(this.state?.level ?? 1);
+    const day = this.state?.day ?? 'preview';
     const result = simulate({
-      seed: DEFAULT_SEED,
-      level: { spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, parts: this.buildLevelParts(true) },
+      seed: seedForDay(level.id, day),
+      level: buildRunLevel(level, this.state?.parts ?? [], this.ghostAsPlaced() ?? undefined),
     });
     const tag = this.machine.selected ? ' +ghost' : '';
     this.showToast(`test run${tag} · ${result.outcome} · ${hashKeyframes(result.keyframes)}`);
@@ -1146,8 +1174,16 @@ export class MachineSim extends Scene {
     try {
       const res = await this.timedFetch('/api/official-run');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as { keyframes: Keyframe[]; outcome: SimOutcome; cached: boolean };
-      this.showToast(`official · ${data.cached ? 'cached' : 'fresh'} · ${data.outcome}`);
+      const data = (await res.json()) as OfficialRunResponse;
+      // Staleness: the official run is a frozen snapshot; if the live board has a
+      // different part count, say so instead of looking like broken physics.
+      const liveCount = this.state?.parts.length ?? 0;
+      const stale = data.partCount !== liveCount;
+      this.showToast(
+        stale
+          ? `official run · ${data.day} · board changed since (${data.partCount}→${liveCount}) — ▶ TEST for live`
+          : `official run · ${data.day} · ${data.outcome}`
+      );
       this.startPlayback(data.keyframes, data.outcome);
     } catch (err) {
       console.error('official run fetch failed:', err);
@@ -1831,7 +1867,8 @@ export class MachineSim extends Scene {
     if (Math.abs(this.angDelta(target, detent)) <= ROT_SNAP_TOL) {
       target = detent;
       if (idx !== this.lastSnapIndex) {
-        this.pulseHandle();
+        this.pulseHandle(); // tick feel
+        this.flashSnapDegree(detent); // brief "45°" flash at the detent
         this.lastSnapIndex = idx;
       }
     } else {

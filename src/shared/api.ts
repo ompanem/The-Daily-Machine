@@ -30,12 +30,16 @@ import type { PathPoint } from "./economy";
 export type OfficialRunResponse = {
   type: "official-run";
   postId: string;
+  /** UTC day this run was simulated for (labels the replay). */
+  day: string;
   seed: number;
   outcome: SimOutcome;
   /** FNV-1a fingerprint of the stored keyframes. */
   hash: string;
   /** The recorded trajectory clients replay. */
   keyframes: Keyframe[];
+  /** Board size (placed-part count) this run was simulated against — for staleness. */
+  partCount: number;
   /** true if served from Redis, false if simulated fresh on this request. */
   cached: boolean;
 };
@@ -76,6 +80,8 @@ export type MachineStateResponse = {
   type: "machine-state";
   postId: string;
   day: string;
+  /** Current level number — so the client test-run builds the same Level the official run uses. */
+  level: number;
   /** All parts placed on the board today (every user's). */
   parts: PlacedPart[];
   /** Placement points this user has left today (10 minus spent). */

@@ -273,16 +273,42 @@ export function simulate(config: SimConfig): SimResult {
 
     Engine.update(engine, FIXED_DELTA_MS);
 
+    // Containment: the outer walls + ceiling normally bounce the marble, but an
+    // extreme force could tunnel it through in a single step. Clamp the marble's
+    // centre into the play area on the left/right/top so escaping is impossible
+    // (the floor is handled as the 'floored' outcome below). Deterministic — the
+    // same inputs always clamp identically — so this doesn't affect determinism.
+    if (marble.position.x < MARBLE_RADIUS) {
+      Body.setPosition(marble, { x: MARBLE_RADIUS, y: marble.position.y });
+    } else if (marble.position.x > WORLD_WIDTH - MARBLE_RADIUS) {
+      Body.setPosition(marble, { x: WORLD_WIDTH - MARBLE_RADIUS, y: marble.position.y });
+    }
+    if (marble.position.y < MARBLE_RADIUS) {
+      Body.setPosition(marble, { x: marble.position.x, y: MARBLE_RADIUS });
+    } else if (marble.position.y > WORLD_HEIGHT - MARBLE_RADIUS) {
+      Body.setPosition(marble, { x: marble.position.x, y: WORLD_HEIGHT - MARBLE_RADIUS });
+    }
+
     const t = round2((step + 1) * FIXED_DELTA_MS);
     const x = round2(marble.position.x);
     const y = round2(marble.position.y);
     keyframes.push({ t, x, y });
 
-    // Reached the goal?
+    // Reached the goal? (checked before the floor so a goal sitting near the
+    // bottom still counts as a win rather than a floor-out.)
     const dx = marble.position.x - level.goal.x;
     const dy = marble.position.y - level.goal.y;
     if (dx * dx + dy * dy <= GOAL_RADIUS * GOAL_RADIUS) {
       outcome = 'goal';
+      step++;
+      break;
+    }
+
+    // Reached the board floor? Defined fail outcome — the marble fell to the
+    // bottom. (Side walls and the ceiling are solid and simply contain the
+    // marble; only the floor ends the run.)
+    if (marble.position.y + MARBLE_RADIUS >= WORLD_HEIGHT) {
+      outcome = 'floored';
       step++;
       break;
     }

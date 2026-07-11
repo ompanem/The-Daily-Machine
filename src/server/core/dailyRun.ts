@@ -3,39 +3,66 @@ import { utcDayKey, previousUtcDayKey } from '../../shared/day';
 import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { MARBLE_RADIUS } from '../../shared/sim/constants';
-import { getLevel, nextLevelNumber } from '../../shared/sim/levels';
+import { getLevel, nextLevelNumber, buildRunLevel, seedForDay } from '../../shared/sim/levels';
 import { analyzeRun, type ContactPart } from '../../shared/sim/report';
-import { placedToSimParts, type PlacedPart } from '../../shared/placement';
+import type { PlacedPart } from '../../shared/placement';
+import type { SimResult } from '../../shared/sim/types';
 import { PART_CATALOG } from '../../shared/catalog';
 import type { CogCredit, DailyRunReport, OfficialRunResponse } from '../../shared/api';
-import { getAllParts, officialRunKey, resetBoardParts, storeOfficialPath } from './machine';
+import {
+  getAllParts,
+  getLevelNumber,
+  officialRunKey,
+  resetBoardParts,
+  setLevelNumber,
+  storeOfficialPath,
+} from './machine';
 
 // --- Redis keys ----------------------------------------------------------
-const levelKey = (postId: string): string => `level:${postId}`;
 const reportKey = (postId: string, day: string): string => `report:${postId}:${day}`;
 const postedKey = (postId: string, day: string): string => `report-posted:${postId}:${day}`;
 const advancedKey = (postId: string, day: string): string => `advanced:${postId}:${day}`;
 const solvedKey = (postId: string, level: number): string => `solved:${postId}:${level}`;
-
-export async function getLevelNumber(postId: string): Promise<number> {
-  const raw = await redis.get(levelKey(postId));
-  return raw ? parseInt(raw, 10) : 1;
-}
 
 export async function getReport(postId: string, day: string): Promise<DailyRunReport | null> {
   const raw = await redis.get(reportKey(postId, day));
   return raw ? (JSON.parse(raw) as DailyRunReport) : null;
 }
 
-/** Deterministic per-(level, day) seed so the official run is reproducible. */
-function seedForDay(levelId: number, day: string): number {
-  let h = 2166136261;
-  const s = `${levelId}:${day}`;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+/**
+ * Simulate the official run for the current board — the SINGLE authoritative
+ * simulation shared by the daily job and the on-demand /api/official-run
+ * endpoint, so both produce identical keyframes for the same board. Uses the
+ * shared buildRunLevel (seed scaffolding + all placed parts) and per-day seed.
+ */
+export async function simulateOfficial(
+  postId: string,
+  day: string
+): Promise<{ result: SimResult; levelNum: number; level: ReturnType<typeof getLevel>; placed: PlacedPart[] }> {
+  const levelNum = await getLevelNumber(postId);
+  const level = getLevel(levelNum);
+  const placed = await getAllParts(postId); // FREEZE the day's list
+  const result = simulate({ seed: seedForDay(level.id, day), level: buildRunLevel(level, placed) });
+  return { result, levelNum, level, placed };
+}
+
+/** Build the stored official-run record (minus the `cached` flag). */
+export function officialRunRecord(
+  postId: string,
+  day: string,
+  result: SimResult,
+  partCount: number
+): Omit<OfficialRunResponse, 'cached'> {
+  return {
+    type: 'official-run',
+    postId,
+    day,
+    seed: result.seed,
+    outcome: result.outcome,
+    hash: hashKeyframes(result.keyframes),
+    keyframes: result.keyframes,
+    partCount,
+  };
 }
 
 function credit(part: PlacedPart | undefined): CogCredit | null {
@@ -73,28 +100,10 @@ export async function runDailyCycle(
 }
 
 async function computeAndStoreReport(postId: string, day: string): Promise<DailyRunReport> {
-  const levelNum = await getLevelNumber(postId);
-  const level = getLevel(levelNum);
-  const placed = await getAllParts(postId); // FREEZE the day's list
-
-  const result = simulate({
-    seed: seedForDay(level.id, day),
-    level: {
-      spawn: level.spawn,
-      goal: level.goal,
-      parts: [...level.seedParts, ...placedToSimParts(placed)],
-    },
-  });
+  const { result, levelNum, level, placed } = await simulateOfficial(postId, day);
 
   // Store official run + tomorrow's proximity corridor.
-  const run: Omit<OfficialRunResponse, 'cached'> = {
-    type: 'official-run',
-    postId,
-    seed: result.seed,
-    outcome: result.outcome,
-    hash: hashKeyframes(result.keyframes),
-    keyframes: result.keyframes,
-  };
+  const run = officialRunRecord(postId, day, result, placed.length);
   await redis.set(officialRunKey(postId), JSON.stringify(run));
   await storeOfficialPath(postId, day, result.keyframes);
 
@@ -133,7 +142,7 @@ async function computeAndStoreReport(postId: string, day: string): Promise<Daily
 async function advanceLevelOnce(postId: string, day: string, solvedLevel: number): Promise<void> {
   if (await redis.get(advancedKey(postId, day))) return;
   await redis.set(advancedKey(postId, day), '1');
-  await redis.set(levelKey(postId), String(nextLevelNumber(solvedLevel)));
+  await setLevelNumber(postId, nextLevelNumber(solvedLevel));
   await resetBoardParts(postId);
 }
 

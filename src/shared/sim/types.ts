@@ -128,7 +128,14 @@ export type Level = {
   parts: Part[];
 };
 
-export type SimOutcome = 'goal' | 'stuck' | 'timeout';
+/**
+ * How a run ended:
+ *  - goal:    marble center entered the goal radius
+ *  - floored: marble reached the board floor (fell to the bottom) — a defined fail
+ *  - stuck:   marble settled below SETTLE_SPEED somewhere off the floor
+ *  - timeout: hit MAX_STEPS still moving
+ */
+export type SimOutcome = 'goal' | 'floored' | 'stuck' | 'timeout';
 
 export type SimConfig = {
   seed: number;

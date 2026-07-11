@@ -16,6 +16,7 @@ const portalKey = (postId: string, day: string, userId: string): string =>
   `portal:${postId}:${day}:${userId}`;
 const seqKey = (postId: string, day: string): string => `seq:${postId}:${day}`;
 const pathKey = (postId: string, day: string): string => `path:${postId}:${day}`;
+const levelKey = (postId: string): string => `level:${postId}`;
 /** Index (hash: day -> "1") of every day this post received a placement. */
 const daysKey = (postId: string): string => `machine:${postId}:days`;
 /** Stored official-run keyframes for a post. */
@@ -141,21 +142,32 @@ export async function getBoardVersion(
   return { partCount: n, lastPartId: n > 0 ? `${day}-${n}` : null };
 }
 
+/** Current level number for this post (1 until the first solve). */
+export async function getLevelNumber(postId: string): Promise<number> {
+  return (await getInt(levelKey(postId))) || 1;
+}
+
+export async function setLevelNumber(postId: string, n: number): Promise<void> {
+  await redis.set(levelKey(postId), String(n));
+}
+
 export async function buildMachineState(
   postId: string,
   day: string,
   userId: string
 ): Promise<MachineStateResponse> {
-  const [parts, spent, portals, yesterdayPath] = await Promise.all([
+  const [parts, spent, portals, yesterdayPath, level] = await Promise.all([
     getAllParts(postId), // cumulative board across all days
     getPointsSpent(postId, day, userId),
     getPortalCount(postId, day, userId),
     getYesterdayPath(postId),
+    getLevelNumber(postId),
   ]);
   return {
     type: 'machine-state',
     postId,
     day,
+    level,
     parts,
     remainingPoints: DAILY_POINTS - spent,
     dailyPoints: DAILY_POINTS,
