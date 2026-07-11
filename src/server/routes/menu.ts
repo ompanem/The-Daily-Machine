@@ -4,6 +4,7 @@ import { context } from '@devvit/web/server';
 import { createPost } from '../core/post';
 import { utcDayKey } from '../../shared/day';
 import { clearBoard, resetUserBudget } from '../core/machine';
+import { runDailyCycle } from '../core/dailyRun';
 
 export const menu = new Hono();
 
@@ -52,10 +53,27 @@ menu.post('/clear-board', async (c) => {
     return c.json<UiResponse>({ showToast: 'Dev: no post context' }, 400);
   }
   try {
-    await clearBoard(postId, utcDayKey());
-    return c.json<UiResponse>({ showToast: "Dev: today's board cleared" }, 200);
+    await clearBoard(postId);
+    return c.json<UiResponse>({ showToast: 'Dev: board fully cleared (all days)' }, 200);
   } catch (error) {
     console.error(`Dev clear-board failed: ${error}`);
     return c.json<UiResponse>({ showToast: 'Dev: clear failed' }, 400);
+  }
+});
+
+menu.post('/force-daily-run', async (c) => {
+  const { postId } = context;
+  if (!postId) {
+    return c.json<UiResponse>({ showToast: 'Dev: no post context' }, 400);
+  }
+  try {
+    const report = await runDailyCycle(postId, { force: true });
+    return c.json<UiResponse>(
+      { showToast: `Dev: ran daily cycle — ${report.outcome} (Lv ${report.level})` },
+      200
+    );
+  } catch (error) {
+    console.error(`Dev force-daily-run failed: ${error}`);
+    return c.json<UiResponse>({ showToast: 'Dev: daily run failed' }, 400);
   }
 });

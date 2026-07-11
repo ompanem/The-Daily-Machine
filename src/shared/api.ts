@@ -40,6 +40,35 @@ export type OfficialRunResponse = {
   cached: boolean;
 };
 
+// --- Daily run report ----------------------------------------------------
+
+/** A part credited in the daily report (Golden Cog / Wrench). */
+export type CogCredit = { partId: string; type: string; author: string };
+
+export type DailyRunReport = {
+  type: "daily-run-report";
+  day: string;
+  level: number;
+  outcome: SimOutcome;
+  /** rounded world-unit distance from the marble's final rest to the goal */
+  distanceToGoal: number;
+  /** yesterday's distance for the same-or-prior level, or null */
+  previousDistance: number | null;
+  /** 0..1 fraction of the spawn→goal distance covered */
+  progress: number;
+  goldenCog: CogCredit | null;
+  wrench: CogCredit | null;
+  contributorCount: number;
+  solved: boolean;
+};
+
+export type DailyReportResponse = {
+  type: "daily-report";
+  report: DailyRunReport | null;
+  /** epoch ms of the next 00:00 UTC official run */
+  nextRunUtc: number;
+};
+
 // --- Part economy & placement -------------------------------------------
 
 /** Snapshot of the shared machine for the current UTC day. */

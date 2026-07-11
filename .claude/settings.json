@@ -5,7 +5,11 @@
       "Bash(npx vitest *)",
       "Bash(node -e ' *)",
       "Bash(xargs grep -l \"RedisClient\")",
-      "Bash(xargs grep -ln \"del\")"
+      "Bash(xargs grep -ln \"del\")",
+      "Bash(grep -rn \"getParts\\\\|getAllParts\\\\|partsKey\\\\|machine:\\\\${\" src/)",
+      "Bash(xargs grep -l \"scheduler\\\\|crontab\\\\|cron\")",
+      "Bash(python -)",
+      "Bash(node -e \"try { require\\('phaser'\\); console.log\\('phaser import OK in node'\\); } catch\\(e\\){ console.log\\('phaser import FAILS in node:', e.message.split\\('\\\\n'\\)[0]\\); }\")"
     ]
   }
 }

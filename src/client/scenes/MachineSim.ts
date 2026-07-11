@@ -20,6 +20,8 @@ import type {
   MachineStateResponse,
   PlacePartRequest,
   PlacePartResponse,
+  DailyReportResponse,
+  DailyRunReport,
 } from '../../shared/api';
 import { COLORS, CSS, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
@@ -123,6 +125,11 @@ export class MachineSim extends Scene {
 
   // ui
   private toast!: Phaser.GameObjects.Text;
+  private bannerText!: Phaser.GameObjects.Text;
+  private dailyReport: DailyRunReport | null = null;
+  private nextRunUtc = 0;
+  private lastBannerSec = -1;
+  private tweenLeakFrame = 0;
   private pointsChipText!: Phaser.GameObjects.Text;
   private dayChipText!: Phaser.GameObjects.Text;
   private trayContent!: Phaser.GameObjects.Container;
@@ -201,6 +208,7 @@ export class MachineSim extends Scene {
     });
 
     void this.loadState();
+    void this.loadDailyReport();
   }
 
   // ======================================================================
@@ -278,7 +286,7 @@ export class MachineSim extends Scene {
   }
 
   private redrawParts(): void {
-    for (const pv of this.placedViews) pv.view.root.destroy();
+    for (const pv of this.placedViews) pv.view.destroy();
     this.placedViews = [];
     for (const part of this.state?.parts ?? []) {
       const view = buildPartView(this, part.type, {
@@ -308,6 +316,63 @@ export class MachineSim extends Scene {
     const portals = this.state?.portalsPlacedToday ?? 0;
     this.pointsChipText.setText(`⚙ ${remaining}/${DAILY_POINTS} pts`);
     this.dayChipText.setText(`${this.state?.day ?? 'preview'}  ·  ${portals}/1 portal`);
+  }
+
+  private async loadDailyReport(): Promise<void> {
+    try {
+      const res = await fetch('/api/daily-report');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as DailyReportResponse;
+      this.dailyReport = data.report;
+      this.nextRunUtc = data.nextRunUtc;
+    } catch (err) {
+      console.error('daily-report fetch failed:', err);
+    }
+    this.lastBannerSec = -1; // force a redraw
+    this.updateBanner();
+  }
+
+  /** Outcome summary + live countdown to the next official run. */
+  private updateBanner(): void {
+    const remainMs = Math.max(0, this.nextRunUtc - Date.now());
+    const sec = Math.floor(remainMs / 1000);
+    if (sec === this.lastBannerSec) return; // once per second
+    this.lastBannerSec = sec;
+
+    const countdown = this.nextRunUtc
+      ? `${String(Math.floor(sec / 3600)).padStart(2, '0')}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
+      : '—';
+
+    const r = this.dailyReport;
+    let summary = 'no official run yet';
+    if (r) {
+      if (r.solved) {
+        summary = `Lv ${r.level} SOLVED 🎉`;
+      } else {
+        let trend = '';
+        if (r.previousDistance !== null) {
+          trend = r.distanceToGoal < r.previousDistance ? ' ▲' : r.distanceToGoal > r.previousDistance ? ' ▼' : ' =';
+        }
+        summary = `Lv ${r.level} · ${r.distanceToGoal}u to goal${trend}`;
+      }
+    }
+    this.bannerText.setText(`${summary}  ·  next run ${countdown}`);
+  }
+
+  /**
+   * Regression guard for the orphaned-tween leak (this session's 2s-latency
+   * bug): part views register looping tweens; destroying only `root` leaves them
+   * running forever and eventually starves input. A healthy board has well under
+   * ~120 active tweens; warn loudly (once per ~4s) if it balloons.
+   */
+  private checkTweenLeak(): void {
+    if (++this.tweenLeakFrame % 240 !== 0) return;
+    const active = this.tweens.getTweens().length;
+    if (active > 400) {
+      console.warn(
+        `[MachineSim] TWEEN LEAK: ${active} active tweens — a part view was destroyed with root.destroy() instead of view.destroy(). This starves input.`
+      );
+    }
   }
 
   private showToast(msg: string): void {
@@ -344,7 +409,7 @@ export class MachineSim extends Scene {
 
   private cancelPlacement(): void {
     this.machine.cancel();
-    this.ghostView?.root.destroy();
+    this.ghostView?.destroy();
     this.ghostView = null;
     this.guide.clear();
     this.rotArrow.setVisible(false);
@@ -392,7 +457,7 @@ export class MachineSim extends Scene {
    * on every pointer move, which flooded the scene and made controls feel dead.
    */
   private buildGhost(): void {
-    this.ghostView?.root.destroy();
+    this.ghostView?.destroy();
     const g = this.machine.ghost;
     if (!g) {
       this.ghostView = null;
@@ -459,8 +524,30 @@ export class MachineSim extends Scene {
     return p.y > this.boardTop && p.y < this.placePanelScreenTop();
   }
 
-  private rotateGhost(): void {
-    if (this.machine.rotate(Math.PI / 12)) this.syncGhost();
+  private rotateGhost(delta = Math.PI / 12): void {
+    if (!this.machine.rotate(delta)) return;
+    this.syncGhost();
+    this.assertRotationApplied();
+  }
+
+  /**
+   * Regression guard: rotation is applied to the view directly in syncGhost
+   * (setRotation, not a lerp), so the view MUST equal the machine state now.
+   * If a future refactor drops back to lerp-only or the wrong node, this fires
+   * loudly instead of the feature silently dying (it has died twice).
+   */
+  private assertRotationApplied(): void {
+    const g = this.machine.ghost;
+    if (
+      g &&
+      this.ghostView &&
+      g.type !== 'portal' &&
+      Math.abs(this.ghostView.root.rotation - g.rotation) > 1e-4
+    ) {
+      console.warn(
+        `[MachineSim] ROTATION REGRESSION: machine=${g.rotation.toFixed(3)} view=${this.ghostView.root.rotation.toFixed(3)} — rotation not bound to the view.`
+      );
+    }
   }
 
   private nudge(dx: number, dy: number): void {
@@ -705,6 +792,8 @@ export class MachineSim extends Scene {
     this.updateCamera();
     this.updateTrayScroll();
     this.updateGhostLerp();
+    this.updateBanner();
+    this.checkTweenLeak();
     if (!this.playing) return;
 
     let eff = delta;
@@ -782,7 +871,13 @@ export class MachineSim extends Scene {
     this.dayChipRight = this.add.graphics();
     this.dayChipText = this.add.text(0, HUD_H / 2, '', { fontFamily: 'monospace', fontSize: '12px', color: CSS.dim }).setOrigin(1, 0.5);
 
-    this.toast = this.add.text(0, HUD_H + 10, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 } }).setOrigin(0.5, 0).setAlpha(0);
+    // Daily summary + countdown banner, pinned just under the HUD bar.
+    this.bannerText = this.add
+      .text(0, HUD_H + 3, '', { fontFamily: 'monospace', fontSize: '12px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 }, align: 'center' })
+      .setOrigin(0.5, 0)
+      .setDepth(DEPTH_ACTION);
+
+    this.toast = this.add.text(0, HUD_H + 30, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 } }).setOrigin(0.5, 0).setDepth(DEPTH_PANEL).setAlpha(0);
 
     // Screen-space degree readout that floats above the ghost (kept readable).
     this.rotText = this.add
@@ -1114,7 +1209,7 @@ export class MachineSim extends Scene {
   private onWheel(dx: number, dy: number): void {
     if (this.machine.selected) {
       // Wheel rotates the ghost (works in following AND locked).
-      if (this.machine.rotate((dy > 0 ? 1 : -1) * (Math.PI / 24))) this.syncGhost();
+      this.rotateGhost((dy > 0 ? 1 : -1) * (Math.PI / 24));
       return;
     }
     // Otherwise scroll the tray (horizontal wheel, or vertical/shift wheel).
@@ -1231,7 +1326,8 @@ export class MachineSim extends Scene {
     this.dayChipRight.clear();
     this.dayChipRight.fillStyle(COLORS.panel, 0.9).fillRoundedRect(width - 200, 7, 192, HUD_H - 14, 8);
     this.dayChipText.setPosition(width - 16, HUD_H / 2);
-    this.toast.setPosition(width / 2, HUD_H + 8);
+    this.bannerText.setPosition(width / 2, HUD_H + 3);
+    this.toast.setPosition(width / 2, HUD_H + 30);
 
     // DEV TOOLS (remove before submission): 🛠 toggle + panel, top-right corner.
     this.devToggle.setPosition(width - 26, HUD_H + 26);

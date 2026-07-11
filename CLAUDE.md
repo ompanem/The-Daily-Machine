@@ -62,3 +62,43 @@ highlights what broke and who placed it.
   timestep, cull time) live in src/shared so client and server agree.
 - Write tests for physics determinism and the economy logic (vitest).
 - Prefer extending existing template patterns over adding new ones.
+
+## Architecture as built
+- Sim core `src/shared/sim` (headless, no Phaser): `simulate()` steps
+  matter-js at a fixed 1000/60ms delta, seeded (mulberry32); returns
+  `{t,x,y}` keyframes + outcome. Deterministic WITHIN one JS engine, but
+  matter-js uses sin/cos/atan2 that aren't bit-identical across
+  engines/CPUs — so cross-device re-simulation of the official run is
+  forbidden: it is simulated ONCE server-side and every client plays back
+  the stored keyframes. Local test-runs re-simulate freely (private).
+- Placement UX `src/client/placement/machine.ts`: pure `PlacementMachine`
+  (idle→following→locked). True drag-and-drop — drag a part off the tray
+  onto the board, RELEASE = set down (locked), not commit; grab it again
+  to re-drag; Confirm commits (POST /api/place-part). Rotate/nudge work in
+  every selected state. Unit-tested; the scene only renders it.
+- Render `src/client/render`: theme.ts (palette), textures.ts (procedural
+  canvas/graphics textures, generated once), partViews.ts (animated part
+  sprites). No external image files.
+- Redis keys (`src/server/core/machine.ts`): `machine:{post}:{day}:parts`
+  (hash), `machine:{post}:days` (day index for ACCUMULATION — the board is
+  cumulative across days), `seq/points/portal:{post}:{day}[:{user}]`,
+  `path:{post}:{day}`, `official-run:{post}`. Points/portals reset daily;
+  parts accumulate. `getAllParts()` unions all indexed days.
+- Endpoints (`src/server/routes`): GET /api/machine-state, /api/official-run,
+  /api/daily-report; POST /api/place-part; dev POST /api/dev/{reset-points,
+  clear-board}. Scheduler task `daily-run` (00:00 UTC) → POST
+  /internal/cron/daily-run runs the daily cycle (src/server/core/dailyRun.ts:
+  freeze → sim → Golden Cog/Wrench → report + comment → level-up on solve;
+  every side effect idempotent). Menu: post-create + dev reset/clear/force-run.
+
+## Known caveats
+- The scheduler is app-level (no post context); it runs the cycle for the
+  post id recorded at creation (`daily-machine:current-post`) — one active
+  daily-machine post per install.
+- Placement is NOT transactional: points are read, validated, then
+  debited; two simultaneous placements by one user could both pass.
+- Dev tools must be stripped before submission — all sites carry the
+  `DEV TOOLS (remove before submission)` banner (greppable).
+- Rotation lesson: discrete controls (rotate) apply directly via
+  `setRotation`, never through the position lerp — a lerp-only binding
+  once made rotation silently fail.

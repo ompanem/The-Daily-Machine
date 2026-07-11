@@ -4,9 +4,11 @@ import type { PathPoint } from '../../shared/economy';
 import { DAILY_POINTS } from '../../shared/economy';
 import type { Keyframe } from '../../shared/sim/types';
 import type { MachineStateResponse } from '../../shared/api';
-import { previousUtcDayKey } from '../../shared/day';
+import { previousUtcDayKey, utcDayKey } from '../../shared/day';
 
-// --- Redis key layout (all scoped by post + UTC day) --------------------
+// --- Redis key layout ----------------------------------------------------
+// Placements are day-keyed but the board is CUMULATIVE: a per-post `days` index
+// records every day that received a part, and getAllParts() unions them.
 const partsKey = (postId: string, day: string): string => `machine:${postId}:${day}:parts`;
 const pointsKey = (postId: string, day: string, userId: string): string =>
   `points:${postId}:${day}:${userId}`;
@@ -14,17 +16,38 @@ const portalKey = (postId: string, day: string, userId: string): string =>
   `portal:${postId}:${day}:${userId}`;
 const seqKey = (postId: string, day: string): string => `seq:${postId}:${day}`;
 const pathKey = (postId: string, day: string): string => `path:${postId}:${day}`;
+/** Index (hash: day -> "1") of every day this post received a placement. */
+const daysKey = (postId: string): string => `machine:${postId}:days`;
+/** Stored official-run keyframes for a post. */
+export const officialRunKey = (postId: string): string => `official-run:${postId}`;
 
 async function getInt(key: string): Promise<number> {
   const raw = await redis.get(key);
   return raw ? parseInt(raw, 10) : 0;
 }
 
-/** All parts placed on the board for the given day. */
+/** All parts placed on the board for a single day. */
 export async function getParts(postId: string, day: string): Promise<PlacedPart[]> {
   const all = await redis.hGetAll(partsKey(postId, day));
   if (!all) return [];
   return Object.values(all).map((json) => JSON.parse(json) as PlacedPart);
+}
+
+/** Every UTC day on which this post received at least one placement. */
+export async function getDays(postId: string): Promise<string[]> {
+  return redis.hKeys(daysKey(postId));
+}
+
+/**
+ * ACCUMULATION: every part on the board across ALL days. The board is
+ * cumulative — yesterday's parts stay put — so this unions each day's parts
+ * hash via the per-post day index. Points and portal counts, by contrast, are
+ * day-keyed and reset at rollover.
+ */
+export async function getAllParts(postId: string): Promise<PlacedPart[]> {
+  const days = await getDays(postId);
+  const perDay = await Promise.all(days.map((d) => getParts(postId, d)));
+  return perDay.flat();
 }
 
 export async function getPointsSpent(
@@ -44,16 +67,21 @@ export async function getPortalCount(
 }
 
 /**
- * Yesterday's recorded marble path (for path-proximity pricing). Falls back to
- * today's stored official path when no prior day exists yet — a dev-time stand-in
- * until the daily scheduler starts recording real previous-day runs.
+ * Yesterday's recorded marble path (for path-proximity pricing). Populated by
+ * the daily scheduler; empty until the first official run records a path.
  */
-export async function getYesterdayPath(postId: string, day: string): Promise<PathPoint[]> {
+export async function getYesterdayPath(postId: string): Promise<PathPoint[]> {
   const prev = await redis.get(pathKey(postId, previousUtcDayKey(new Date())));
-  if (prev) return JSON.parse(prev) as PathPoint[];
-  const today = await redis.get(pathKey(postId, day));
-  if (today) return JSON.parse(today) as PathPoint[];
-  return [];
+  return prev ? (JSON.parse(prev) as PathPoint[]) : [];
+}
+
+/** The current daily-machine post id (set on creation; read by the scheduler). */
+const currentPostKey = (): string => 'daily-machine:current-post';
+export async function setCurrentPost(postId: string): Promise<void> {
+  await redis.set(currentPostKey(), postId);
+}
+export async function getCurrentPost(): Promise<string | undefined> {
+  return redis.get(currentPostKey());
 }
 
 /** Downsample a keyframe trajectory into a compact path for proximity checks. */
@@ -74,18 +102,23 @@ export async function storeOfficialPath(
   await redis.set(pathKey(postId, day), JSON.stringify(keyframesToPath(keyframes)));
 }
 
-/** Persist a validated placement and debit the author's points. */
+/** Persist a validated placement, index its day, and debit the author's points. */
 export async function commitPlacement(
   postId: string,
   day: string,
   part: PlacedPart,
   cost: number
 ): Promise<void> {
-  await redis.hSet(partsKey(postId, day), { [part.id]: JSON.stringify(part) });
-  await redis.incrBy(pointsKey(postId, day, part.authorUserId), cost);
+  // Independent writes — run them in one parallel wave to cut round-trips.
+  const writes: Promise<unknown>[] = [
+    redis.hSet(partsKey(postId, day), { [part.id]: JSON.stringify(part) }),
+    redis.hSet(daysKey(postId), { [day]: '1' }), // record the day for accumulation
+    redis.incrBy(pointsKey(postId, day, part.authorUserId), cost),
+  ];
   if (part.type === 'portal') {
-    await redis.incrBy(portalKey(postId, day, part.authorUserId), 1);
+    writes.push(redis.incrBy(portalKey(postId, day, part.authorUserId), 1));
   }
+  await Promise.all(writes);
 }
 
 /** A per-day monotonic id for a new part. */
@@ -100,10 +133,10 @@ export async function buildMachineState(
   userId: string
 ): Promise<MachineStateResponse> {
   const [parts, spent, portals, yesterdayPath] = await Promise.all([
-    getParts(postId, day),
+    getAllParts(postId), // cumulative board across all days
     getPointsSpent(postId, day, userId),
     getPortalCount(postId, day, userId),
-    getYesterdayPath(postId, day),
+    getYesterdayPath(postId),
   ]);
   return {
     type: 'machine-state',
@@ -130,7 +163,40 @@ export async function resetUserBudget(
   await redis.del(pointsKey(postId, day, userId), portalKey(postId, day, userId));
 }
 
-/** Wipe every part placed on the board for the day (and reset the id counter). */
-export async function clearBoard(postId: string, day: string): Promise<void> {
-  await redis.del(partsKey(postId, day), seqKey(postId, day));
+/**
+ * Every Redis key holding this post's board across the given days — used for a
+ * full wipe. Pure (no I/O) so it can be unit-tested.
+ */
+export function postBoardKeys(postId: string, days: string[]): string[] {
+  const keys = [officialRunKey(postId), daysKey(postId)];
+  for (const day of days) {
+    keys.push(partsKey(postId, day), seqKey(postId, day), pathKey(postId, day));
+  }
+  return keys;
+}
+
+/**
+ * Wipe the WHOLE post: every day's parts hash + id counter + stored marble
+ * path, plus the official-run keyframes and the day index. The old version
+ * deleted only today's keys, so parts placed on other days — which the
+ * cumulative board still renders — survived. Does not touch points/portal
+ * counters (those belong to the reset tool).
+ */
+export async function clearBoard(postId: string): Promise<void> {
+  const days = await getDays(postId);
+  const today = utcDayKey();
+  const all = days.includes(today) ? days : [...days, today];
+  await redis.del(...postBoardKeys(postId, all));
+}
+
+/**
+ * Fresh board for a NEW level: wipe all placements (parts + id counters + day
+ * index) but KEEP the official run and reports so the solving run stays
+ * replayable. Used on level-up, not by the dev clear tool.
+ */
+export async function resetBoardParts(postId: string): Promise<void> {
+  const days = await getDays(postId);
+  const keys: string[] = [daysKey(postId)];
+  for (const day of days) keys.push(partsKey(postId, day), seqKey(postId, day));
+  await redis.del(...keys);
 }

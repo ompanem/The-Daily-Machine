@@ -15,6 +15,14 @@ export type PartView = {
   flash: () => void;
   /** one-shot reaction (anvil rope snap, trampoline stretch) */
   trigger: () => void;
+  /**
+   * Destroy the view AND kill its looping tweens. MUST be used instead of
+   * `root.destroy()` — Phaser does NOT remove tweens when their target is
+   * destroyed, so a bare root.destroy() leaks every `repeat: -1` tween forever
+   * (fan blades, portal spin, belt, …). Accumulated across redraws this starves
+   * the tween manager and tanks input latency.
+   */
+  destroy: () => void;
 };
 
 export type PartGeom = {
@@ -38,6 +46,18 @@ export function buildPartView(
   const root = scene.add.container(0, 0);
   let trigger: () => void = () => {};
 
+  // Track the persistent (looping) tweens so destroy() can kill them. One-shot
+  // tweens (flash/trigger) auto-remove on completion, so they don't leak.
+  const loops: Phaser.Tweens.Tween[] = [];
+  const loop = (config: Phaser.Types.Tweens.TweenBuilderConfig): void => {
+    loops.push(scene.tweens.add(config));
+  };
+  const destroy = (): void => {
+    for (const t of loops) t.remove();
+    loops.length = 0;
+    root.destroy();
+  };
+
   if (type === 'portal') {
     const ax = geom.x;
     const ay = geom.y;
@@ -58,8 +78,8 @@ export function buildPartView(
       arc.arc(0, 0, e.width / 2, Phaser.Math.DegToRad(0), Phaser.Math.DegToRad(280));
       arc.strokePath();
       root.add([glow, arc]);
-      scene.tweens.add({ targets: arc, rotation: Math.PI * 2, duration: 4000, repeat: -1 });
-      scene.tweens.add({ targets: glow, scale: 1.12, alpha: 0.75, duration: 900, yoyo: true, repeat: -1 });
+      loop({ targets: arc, rotation: Math.PI * 2, duration: 4000, repeat: -1 });
+      loop({ targets: glow, scale: 1.12, alpha: 0.75, duration: 900, yoyo: true, repeat: -1 });
     };
     ring(ax, ay, COLORS.portalA, TEX.glowOrange);
     ring(bx, by, COLORS.portalB, TEX.glowBlue);
@@ -70,6 +90,7 @@ export function buildPartView(
       kind: type,
       flash: () => scene.tweens.add({ targets: flashDot, alpha: 0.7, duration: 60, yoyo: true }),
       trigger,
+      destroy,
     };
   }
 
@@ -98,14 +119,14 @@ export function buildPartView(
     case 'conveyor': {
       const belt = scene.add.tileSprite(0, 0, e.width, 18, TEX.belt);
       dev.add(belt);
-      scene.tweens.add({ targets: belt, tilePositionX: 40, duration: 700, repeat: -1 });
+      loop({ targets: belt, tilePositionX: 40, duration: 700, repeat: -1 });
       break;
     }
     case 'glue': {
       const blob = scene.add.ellipse(0, 0, e.width, e.height * 0.8, COLORS.amber, 0.92).setStrokeStyle(2, COLORS.brassDark);
       const drip = scene.add.circle(e.width * 0.2, e.height * 0.3, 5, COLORS.amber, 0.95);
       dev.add([blob, drip]);
-      scene.tweens.add({ targets: drip, y: e.height * 0.6, alpha: 0, duration: 1400, repeat: -1, repeatDelay: 400 });
+      loop({ targets: drip, y: e.height * 0.6, alpha: 0, duration: 1400, repeat: -1, repeatDelay: 400 });
       break;
     }
     case 'fan': {
@@ -118,12 +139,12 @@ export function buildPartView(
       }
       const hub = scene.add.circle(0, 0, 5, COLORS.brassDark);
       dev.add([housing, blades, hub]);
-      scene.tweens.add({ targets: blades, rotation: Math.PI * 2, duration: 900, repeat: -1 });
+      loop({ targets: blades, rotation: Math.PI * 2, duration: 900, repeat: -1 });
       // wind streaks blowing along +x (local), fading outward
       for (let i = 0; i < 3; i++) {
         const streak = scene.add.rectangle(e.width / 2, (i - 1) * 10, 14, 2, COLORS.chalk, 0.6);
         dev.add(streak);
-        scene.tweens.add({
+        loop({
           targets: streak,
           x: e.width / 2 + 40,
           alpha: 0,
@@ -139,7 +160,7 @@ export function buildPartView(
       const knot = scene.add.triangle(0, e.height / 2 - 8, -4, 0, 4, 0, 0, 6, COLORS.portalA);
       const string = scene.add.rectangle(0, e.height / 2, 1.5, 16, COLORS.chalk, 0.5);
       dev.add([body, knot, string]);
-      scene.tweens.add({ targets: dev, y: -6, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+      loop({ targets: dev, y: -6, duration: 1200, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
       break;
     }
     case 'magnet': {
@@ -155,7 +176,7 @@ export function buildPartView(
       g.fillRect(r - 5, -6, 10, 12);
       const field = scene.add.image(0, 0, TEX.glowBlue).setDisplaySize(130 * 2, 130 * 2).setAlpha(0.12);
       dev.add([field, g]);
-      scene.tweens.add({ targets: field, scale: field.scale * 1.15, alpha: 0.2, duration: 800, yoyo: true, repeat: -1 });
+      loop({ targets: field, scale: field.scale * 1.15, alpha: 0.2, duration: 800, yoyo: true, repeat: -1 });
       break;
     }
     case 'anvil': {
@@ -186,5 +207,6 @@ export function buildPartView(
     kind: type,
     flash: () => scene.tweens.add({ targets: flashOverlay, alpha: 0.8, duration: 70, yoyo: true }),
     trigger,
+    destroy,
   };
 }

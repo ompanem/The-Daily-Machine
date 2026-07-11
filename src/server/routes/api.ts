@@ -8,7 +8,10 @@ import type {
   PlacePartRequest,
   PlacePartResponse,
   MachineStateResponse,
+  DailyReportResponse,
 } from '../../shared/api';
+import { getReport } from '../core/dailyRun';
+import { previousUtcDayKey } from '../../shared/day';
 import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { DEFAULT_SEED } from '../../shared/sim/constants';
@@ -20,11 +23,12 @@ import {
   buildMachineState,
   clearBoard,
   commitPlacement,
-  getParts,
+  getAllParts,
   getPointsSpent,
   getPortalCount,
   getYesterdayPath,
   nextPartId,
+  officialRunKey,
   resetUserBudget,
   storeOfficialPath,
 } from '../core/machine';
@@ -131,7 +135,7 @@ api.get('/official-run', async (c) => {
     );
   }
 
-  const key = `official-run:${postId}`;
+  const key = officialRunKey(postId);
 
   const stored = await redis.get(key);
   if (stored) {
@@ -153,6 +157,25 @@ api.get('/official-run', async (c) => {
   await storeOfficialPath(postId, utcDayKey(), result.keyframes);
 
   return c.json<OfficialRunResponse>({ ...run, cached: false });
+});
+
+/** Latest daily run report (today's if it has run, else yesterday's) + next run time. */
+api.get('/daily-report', async (c) => {
+  const { postId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
+  }
+  const now = new Date();
+  const report =
+    (await getReport(postId, utcDayKey())) ?? (await getReport(postId, previousUtcDayKey(now)));
+  const next = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0)
+  );
+  return c.json<DailyReportResponse>({
+    type: 'daily-report',
+    report,
+    nextRunUtc: next.getTime(),
+  });
 });
 
 /** Current shared machine + this user's remaining points + yesterday's path. */
@@ -191,10 +214,10 @@ api.post('/place-part', async (c) => {
   const partType = body.type;
 
   const [existing, pointsSpent, portalCountToday, yesterdayPath] = await Promise.all([
-    getParts(postId, day),
+    getAllParts(postId), // overlap-check against the whole cumulative board
     getPointsSpent(postId, day, userId),
     getPortalCount(postId, day, userId),
-    getYesterdayPath(postId, day),
+    getYesterdayPath(postId),
   ]);
 
   const result = validatePlacement(body, {
@@ -272,6 +295,6 @@ api.post('/dev/clear-board', async (c) => {
   if (!(await isRequestingUserModerator())) {
     return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
   }
-  await clearBoard(postId, utcDayKey());
+  await clearBoard(postId);
   return c.json({ status: 'ok', message: 'board cleared' });
 });

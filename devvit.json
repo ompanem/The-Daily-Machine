@@ -42,10 +42,17 @@
       },
       {
         "label": "Clear board (dev)",
-        "description": "Dev tool — wipe today's placed parts (remove before submission)",
+        "description": "Dev tool — wipe the whole board across all days (remove before submission)",
         "location": "post",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/clear-board"
+      },
+      {
+        "label": "Force daily run (dev)",
+        "description": "Dev tool — run the daily cycle now to test/seed it (remove before submission)",
+        "location": "post",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/force-daily-run"
       }
     ]
   },
@@ -54,6 +61,14 @@
   },
   "triggers": {
     "onAppInstall": "/internal/triggers/on-app-install"
+  },
+  "scheduler": {
+    "tasks": {
+      "daily-run": {
+        "endpoint": "/internal/cron/daily-run",
+        "cron": "0 0 * * *"
+      }
+    }
   },
   "scripts": {
     "build": "vite build",
