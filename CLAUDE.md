@@ -102,3 +102,16 @@ highlights what broke and who placed it.
 - Rotation lesson: discrete controls (rotate) apply directly via
   `setRotation`, never through the position lerp — a lerp-only binding
   once made rotation silently fail.
+
+## Session state
+- In-flight: ~2s button latency. NEXT: dev hit-area visualizer (draw all
+  interactive hit-rects) + systematic per-button audit, read off the DEV_PERF
+  overlay (FPS · in→handler ms · tweens) and `[fetch]` duration logs.
+- Hypotheses: (a) orphaned looping tweens — FIXED (PartView.destroy), ruled out
+  (no leak warn); (b) onClick awaits server before feedback — addressed by
+  optimistic confirm; (c) tray setMask WebGL no-op — FIXED/removed (separate);
+  (d) input-dispatch starvation / button hit-area overlap — UNCONFIRMED, test next.
+- Just shipped (uncommitted): optimistic confirm (instant part + rollback/toast);
+  setMask removal; DEV_PERF overlay + timedFetch; rotate + tween-leak warn guards.
+- Open: DEV_PERF=true & all DEV TOOLS still in tree; place-part still reads
+  getAllParts twice (server round-trips not batched). Gates green, 51 tests.

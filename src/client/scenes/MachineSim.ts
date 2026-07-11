@@ -54,6 +54,13 @@ const DEPTH_PANEL = 20;
 // latency) and per-fetch duration logging, to diagnose input latency.
 const DEV_PERF = true;
 
+// DEV TOOLS (remove before submission): hit-area visualizer. Draws every
+// interactive object's hit-rect in screen space so overlapping / oversized /
+// phantom (hidden-but-still-interactive) hit areas are visible. Toggle with
+// the 'H' key at runtime. Tests the input-starvation / hit-area-overlap
+// hypothesis behind the ~2s button latency.
+const DEV_HITVIZ = true;
+
 type PlacedView = {
   view: PartView;
   type: PlaceablePartType;
@@ -138,6 +145,11 @@ export class MachineSim extends Scene {
   // DEV perf instrumentation
   private perfText!: Phaser.GameObjects.Text;
   private lastInputLatency = 0;
+
+  // DEV hit-area visualizer
+  private hitViz!: Phaser.GameObjects.Graphics;
+  private hitVizText!: Phaser.GameObjects.Text;
+  private hitVizOn = DEV_HITVIZ;
   private optimisticSeq = 0;
   private pointsChipText!: Phaser.GameObjects.Text;
   private dayChipText!: Phaser.GameObjects.Text;
@@ -210,6 +222,15 @@ export class MachineSim extends Scene {
       (_p: Phaser.Input.Pointer, _over: Phaser.GameObjects.GameObject[], dx: number, dy: number) =>
         this.onWheel(dx, dy)
     );
+    // DEV: 'H' toggles the hit-area visualizer.
+    if (DEV_HITVIZ) {
+      this.input.keyboard?.on('keydown-H', () => {
+        this.hitVizOn = !this.hitVizOn;
+        this.hitViz.setVisible(this.hitVizOn);
+        this.hitVizText.setVisible(this.hitVizOn);
+        if (!this.hitVizOn) this.hitViz.clear();
+      });
+    }
     // Esc cancels placement (desktop).
     this.input.keyboard?.on('keydown-ESC', () => {
       if (this.machine.selected) this.cancelPlacement();
@@ -402,6 +423,92 @@ export class MachineSim extends Scene {
         `[MachineSim] TWEEN LEAK: ${active} active tweens — a part view was destroyed with root.destroy() instead of view.destroy(). This starves input.`
       );
     }
+  }
+
+  /**
+   * DEV hit-area visualizer. Walks the display list for every object with an
+   * enabled Rectangle hit area, transforms its hit-rect into screen space and
+   * draws it. Colors encode the failure modes we're hunting:
+   *  - cyan   = live, on-screen interactive rect (normal)
+   *  - orange = interactive but NOT rendered (hidden/alpha-0 or hidden ancestor)
+   *             — a phantom hit area that still eats taps (input-starvation bug)
+   *  - magenta (thick) = its AABB overlaps another live rect — competing hit
+   *             targets, where hit-test order decides who wins the tap.
+   * Redrawn every frame so panel slides / tray scroll stay accurate.
+   */
+  private drawHitViz(): void {
+    const g = this.hitViz;
+    g.clear();
+
+    type Hit = { pts: Phaser.Math.Vector2[]; minX: number; minY: number; maxX: number; maxY: number; rendered: boolean; overlap: boolean };
+    const hits: Hit[] = [];
+    const mat = new Phaser.GameObjects.Components.TransformMatrix();
+
+    const walk = (obj: Phaser.GameObjects.GameObject, ancestorsVisible: boolean): void => {
+      const any = obj as unknown as {
+        input?: Phaser.Types.Input.InteractiveObject;
+        visible?: boolean;
+        alpha?: number;
+        list?: Phaser.GameObjects.GameObject[];
+        getWorldTransformMatrix?: (t?: Phaser.GameObjects.Components.TransformMatrix) => Phaser.GameObjects.Components.TransformMatrix;
+      };
+      const selfVisible = ancestorsVisible && any.visible !== false && (any.alpha ?? 1) > 0;
+      const hitArea = any.input?.hitArea as Phaser.Geom.Rectangle | undefined;
+      if (any.input?.enabled && hitArea instanceof Phaser.Geom.Rectangle && any.getWorldTransformMatrix) {
+        any.getWorldTransformMatrix(mat);
+        const corners: [number, number][] = [
+          [hitArea.x, hitArea.y],
+          [hitArea.x + hitArea.width, hitArea.y],
+          [hitArea.x + hitArea.width, hitArea.y + hitArea.height],
+          [hitArea.x, hitArea.y + hitArea.height],
+        ];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        const pts = corners.map(([x, y]) => {
+          const v = mat.transformPoint(x, y, new Phaser.Math.Vector2()) as Phaser.Math.Vector2;
+          minX = Math.min(minX, v.x);
+          minY = Math.min(minY, v.y);
+          maxX = Math.max(maxX, v.x);
+          maxY = Math.max(maxY, v.y);
+          return v;
+        });
+        hits.push({ pts, minX, minY, maxX, maxY, rendered: selfVisible, overlap: false });
+      }
+      if (any.list) for (const child of any.list) walk(child, selfVisible);
+    };
+    for (const child of this.children.list) walk(child, true);
+
+    // AABB overlap flags among on-screen rects only.
+    let overlapCount = 0;
+    for (const a of hits) {
+      if (!a.rendered) continue;
+      for (const b of hits) {
+        if (a === b || !b.rendered) continue;
+        if (a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY) {
+          a.overlap = true;
+          break;
+        }
+      }
+    }
+
+    let phantom = 0;
+    for (const h of hits) {
+      let color = 0x00e5ff; // cyan: normal
+      let width = 1;
+      if (!h.rendered) {
+        color = 0xff9500; // orange: phantom hit area
+        phantom++;
+      } else if (h.overlap) {
+        color = 0xff2bd6; // magenta: overlapping live targets
+        width = 2;
+        overlapCount++;
+      }
+      g.lineStyle(width, color, 0.9);
+      g.fillStyle(color, 0.08);
+      g.fillPoints(h.pts, true);
+      g.strokePoints(h.pts, true, true);
+    }
+
+    this.hitVizText.setText(`HITVIZ(H) ${hits.length} rects · ${overlapCount} overlapping · ${phantom} phantom`);
   }
 
   private showToast(msg: string): void {
@@ -876,6 +983,7 @@ export class MachineSim extends Scene {
     this.updateGhostLerp();
     this.updateBanner();
     this.checkTweenLeak();
+    if (this.hitVizOn) this.drawHitViz();
     if (!this.playing) return;
 
     let eff = delta;
@@ -974,6 +1082,14 @@ export class MachineSim extends Scene {
       .setOrigin(0, 0)
       .setDepth(DEPTH_PANEL + 2)
       .setVisible(DEV_PERF);
+
+    // DEV hit-area visualizer overlay: highest depth so it draws over everything.
+    this.hitViz = this.add.graphics().setDepth(DEPTH_PANEL + 50).setVisible(this.hitVizOn);
+    this.hitVizText = this.add
+      .text(10, HUD_H + 44, '', { fontFamily: 'monospace', fontSize: '10px', color: '#00e5ff', backgroundColor: '#000000cc', padding: { x: 4, y: 2 } })
+      .setOrigin(0, 0)
+      .setDepth(DEPTH_PANEL + 51)
+      .setVisible(this.hitVizOn);
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
@@ -1096,11 +1212,13 @@ export class MachineSim extends Scene {
       .container(0, 0, [reset.container, clear.container])
       .setDepth(DEPTH_PANEL + 1)
       .setVisible(false);
+    this.setGroupInteractive(this.devPanel, false); // hidden at start — no phantom hit areas
   }
 
   private toggleDevPanel(): void {
     this.devOpen = !this.devOpen;
     this.devPanel.setVisible(this.devOpen);
+    this.setGroupInteractive(this.devPanel, this.devOpen);
   }
 
   private async runDevAction(action: 'reset-points' | 'clear-board'): Promise<void> {
@@ -1159,11 +1277,15 @@ export class MachineSim extends Scene {
       this.confirmBtn.container,
     ]);
     this.placePanel.setVisible(false).setDepth(DEPTH_PANEL);
+    this.setGroupInteractive(this.placePanel, false); // hidden at start — no phantom hit areas
   }
 
   private showPlacePanel(show: boolean): void {
     if (show === this.panelVisible) return; // idempotent — don't re-tween
     this.panelVisible = show;
+    // Enable on show; disable immediately on hide so the sliding-away panel
+    // stops intercepting taps before it finishes animating off.
+    this.setGroupInteractive(this.placePanel, show);
     this.tweens.killTweensOf(this.placePanel);
     if (show) {
       this.placePanel.setVisible(true);
@@ -1214,6 +1336,25 @@ export class MachineSim extends Scene {
   private setBtnEnabled(btn: Btn, enabled: boolean): void {
     btn.container.setData('enabled', enabled);
     btn.container.setAlpha(enabled ? 1 : 0.4);
+  }
+
+  /**
+   * Toggle the hit areas of every interactive descendant of a show/hide-able
+   * group, so a hidden (or sliding-away) panel never swallows a tap meant for
+   * the tray/buttons beneath it. Call with `false` when the group hides and
+   * `true` when it shows — symmetric with visibility. (Chevrons self-guard in
+   * setChevron; this covers the place panel and dev panel.)
+   */
+  private setGroupInteractive(root: Phaser.GameObjects.Container, enabled: boolean): void {
+    const walk = (obj: Phaser.GameObjects.GameObject): void => {
+      const any = obj as unknown as {
+        input?: Phaser.Types.Input.InteractiveObject | null;
+        list?: Phaser.GameObjects.GameObject[];
+      };
+      if (any.input) any.input.enabled = enabled;
+      if (any.list) for (const child of any.list) walk(child);
+    };
+    for (const child of root.list) walk(child);
   }
 
   // ======================================================================

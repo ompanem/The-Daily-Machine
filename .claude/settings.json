@@ -11,7 +11,11 @@
       "Bash(python -)",
       "Bash(node -e \"try { require\\('phaser'\\); console.log\\('phaser import OK in node'\\); } catch\\(e\\){ console.log\\('phaser import FAILS in node:', e.message.split\\('\\\\n'\\)[0]\\); }\")",
       "Bash(grep -n \"setVisible\\(false\\);\\\\s*$\" src/client/scenes/MachineSim.ts)",
-      "Bash(grep -n \"// Screen-space degree readout\" src/client/scenes/MachineSim.ts)"
+      "Bash(grep -n \"// Screen-space degree readout\" src/client/scenes/MachineSim.ts)",
+      "Bash(git -C c:/Users/ompan/the-daily-machine log --oneline -15)",
+      "Bash(npx tsc *)",
+      "Bash(node -e \"const p=require\\('./package.json'\\);console.log\\(JSON.stringify\\(p.scripts,null,1\\)\\)\")",
+      "Bash(npm test *)"
     ]
   }
 }
