@@ -9,59 +9,67 @@ function machine() {
   });
 }
 
-describe('PlacementMachine — selection & follow', () => {
-  it('mouse selection starts in following (hover-follow)', () => {
+describe('PlacementMachine — drag-and-drop transitions', () => {
+  it('card tap selects into locked at the given spot', () => {
     const m = machine();
-    m.select('ramp', 100, 100, false);
+    m.select('ramp', 100, 200, false);
+    expect(m.state).toBe('locked');
+    expect([m.ghost?.x, m.ghost?.y]).toEqual([100, 200]);
+  });
+
+  it('card drag selects straight into following', () => {
+    const m = machine();
+    m.select('ramp', 0, 0, true);
     expect(m.state).toBe('following');
-    expect(m.selected).toBe(true);
   });
 
-  it('touch selection starts locked (dead-zone, no jump to stray touch)', () => {
+  it('follows during drag and locks on release', () => {
     const m = machine();
-    m.select('ramp', 100, 100, true);
-    expect(m.state).toBe('locked');
-  });
-
-  it('move repositions while following but is ignored once locked', () => {
-    const m = machine();
-    m.select('ramp', 0, 0, false); // following
-    expect(m.move(50, 60)).toBe(true);
+    m.select('ramp', 0, 0, true); // following
+    expect(m.drag(50, 60)).toBe(true);
     expect([m.ghost?.x, m.ghost?.y]).toEqual([50, 60]);
-
-    m.drop(200, 200, false); // mouse drop -> locked
+    m.release();
     expect(m.state).toBe('locked');
-    expect(m.move(999, 999)).toBe(false); // ignored
-    expect([m.ghost?.x, m.ghost?.y]).toEqual([200, 200]);
+    expect(m.drag(999, 999)).toBe(false); // locked: drag ignored
+    expect([m.ghost?.x, m.ghost?.y]).toEqual([50, 60]);
   });
 
-  it('mouse drop locks, touch drop keeps following', () => {
-    const mouse = machine();
-    mouse.select('wall', 0, 0, false);
-    expect(mouse.drop(10, 10, false)).toBe('lock');
-    expect(mouse.state).toBe('locked');
+  it('grab re-enters following and can be dragged and re-locked repeatedly', () => {
+    const m = machine();
+    m.select('wall', 10, 10, false); // locked
+    expect(m.grab()).toBe(true);
+    expect(m.state).toBe('following');
+    m.drag(20, 20);
+    m.release();
+    expect(m.state).toBe('locked');
+    expect([m.ghost?.x, m.ghost?.y]).toEqual([20, 20]);
 
-    const touch = machine();
-    touch.select('wall', 0, 0, true);
-    expect(touch.drop(10, 10, true)).toBe('follow');
-    expect(touch.state).toBe('following');
+    // grab again
+    expect(m.grab()).toBe(true);
+    m.drag(30, 40);
+    m.release();
+    expect([m.ghost?.x, m.ghost?.y]).toEqual([30, 40]);
+  });
+
+  it('grab only works from locked', () => {
+    const m = machine();
+    m.select('ramp', 0, 0, true); // following
+    expect(m.grab()).toBe(false);
   });
 });
 
-describe('PlacementMachine — rotate/nudge work in EVERY selected state (the bug)', () => {
-  it('rotates a locked ghost (regression: dead after drop)', () => {
+describe('PlacementMachine — rotate/nudge work in every selected state', () => {
+  it('rotates a locked ghost', () => {
     const m = machine();
-    m.select('ramp', 0, 0, false);
-    m.drop(100, 100, false); // -> locked
-    expect(m.state).toBe('locked');
+    m.select('ramp', 0, 0, false); // locked
     const before = m.ghost!.rotation;
     expect(m.rotate(Math.PI / 12)).toBe(true);
     expect(m.ghost!.rotation).toBeCloseTo(before + Math.PI / 12);
   });
 
-  it('rotates a following ghost too', () => {
+  it('rotates a following ghost', () => {
     const m = machine();
-    m.select('ramp', 0, 0, false); // following
+    m.select('ramp', 0, 0, true); // following
     expect(m.rotate(0.5)).toBe(true);
     expect(m.ghost!.rotation).toBeCloseTo(0.5);
   });
@@ -69,12 +77,11 @@ describe('PlacementMachine — rotate/nudge work in EVERY selected state (the bu
   it('nudges a locked ghost', () => {
     const m = machine();
     m.select('ramp', 0, 0, false);
-    m.drop(100, 100, false); // locked
     expect(m.nudge(4, -4)).toBe(true);
-    expect([m.ghost!.x, m.ghost!.y]).toEqual([104, 96]);
+    expect([m.ghost!.x, m.ghost!.y]).toEqual([4, -4]);
   });
 
-  it('does not rotate fixed parts (magnet/anvil/portal), but still nudges them', () => {
+  it('does not rotate fixed parts (magnet/anvil/portal) but still nudges them', () => {
     for (const type of ['magnet', 'anvil', 'portal'] as PlaceablePartType[]) {
       const m = machine();
       m.select(type, 0, 0, false);
@@ -85,34 +92,38 @@ describe('PlacementMachine — rotate/nudge work in EVERY selected state (the bu
   });
 });
 
-describe('PlacementMachine — portal two-stage placement', () => {
-  it('mouse: entry drop advances to exit (still following), second drop locks', () => {
+describe('PlacementMachine — portal two-endpoint placement via drags', () => {
+  it('entry drag/release advances to exit; second drag/release completes it', () => {
     const m = machine();
-    m.select('portal', 0, 0, false);
+    m.select('portal', 0, 0, true); // following, entry
     expect(m.ghost!.portalStage).toBe('entry');
-
-    expect(m.drop(100, 100, false)).toBe('follow'); // entry placed -> exit
+    m.drag(100, 100);
+    m.release(); // entry placed -> exit stage, locked
     expect(m.ghost!.portalStage).toBe('exit');
-    expect(m.state).toBe('following');
-    expect([m.ghost!.x, m.ghost!.y]).toEqual([100, 100]);
-
-    m.move(300, 400); // moves the EXIT endpoint
-    expect([m.ghost!.x2, m.ghost!.y2]).toEqual([300, 400]);
-
-    expect(m.drop(320, 420, false)).toBe('lock'); // exit placed -> locked
     expect(m.state).toBe('locked');
-    expect([m.ghost!.x2, m.ghost!.y2]).toEqual([320, 420]);
+    expect([m.ghost!.x, m.ghost!.y]).toEqual([100, 100]);
+    expect(m.isPortalComplete()).toBe(false);
+
+    m.grab(); // grab to place the exit
+    m.drag(300, 400); // moves the EXIT endpoint
+    expect([m.ghost!.x2, m.ghost!.y2]).toEqual([300, 400]);
+    m.release();
+    expect(m.state).toBe('locked');
     expect(m.isPortalComplete()).toBe(true);
+    expect([m.ghost!.x, m.ghost!.y]).toEqual([100, 100]); // entry untouched
   });
 
-  it('nudge after portal exit moves the exit endpoint', () => {
+  it('nudge after portal exit moves the exit endpoint only', () => {
     const m = machine();
-    m.select('portal', 0, 0, false);
-    m.drop(100, 100, false); // -> exit stage
-    m.drop(300, 300, false); // exit at 300,300, locked
+    m.select('portal', 0, 0, true);
+    m.drag(100, 100);
+    m.release(); // exit stage
+    m.grab();
+    m.drag(300, 300);
+    m.release();
     m.nudge(4, 4);
     expect([m.ghost!.x2, m.ghost!.y2]).toEqual([304, 304]);
-    expect([m.ghost!.x, m.ghost!.y]).toEqual([100, 100]); // entry untouched
+    expect([m.ghost!.x, m.ghost!.y]).toEqual([100, 100]);
   });
 });
 
@@ -124,7 +135,7 @@ describe('PlacementMachine — cancel', () => {
     expect(m.state).toBe('idle');
     expect(m.selected).toBe(false);
     expect(m.ghost).toBeNull();
-    expect(m.move(1, 1)).toBe(false);
+    expect(m.grab()).toBe(false);
     expect(m.rotate(1)).toBe(false);
   });
 });

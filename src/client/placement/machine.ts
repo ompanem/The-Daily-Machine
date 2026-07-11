@@ -1,15 +1,15 @@
 /**
  * Pure placement state machine — no Phaser, no DOM, unit-testable.
  *
- * The scene used to track placement with two ad-hoc booleans (`selected` +
- * `ghostFollowing`) mutated in many handlers, which let controls get gated on
- * the wrong state. This centralizes the transitions so that:
- *   - rotate / nudge work in BOTH `following` and `locked`,
- *   - move only repositions while `following` (mouse hover, or an active touch
- *     drag), never after a mouse "drop" locks the ghost,
- *   - touch selection starts `locked` (a dead-zone so the ghost doesn't jump to
- *     the first stray touch), while mouse selection starts `following` (the
- *     cursor is already a precise pointer, so hover-follow is wanted).
+ * Drag-and-drop model (same on mouse and touch):
+ *   - a drag start (from a tray card, or grabbing the ghost) → `following`
+ *   - the pointer moves the ghost while held
+ *   - release sets the ghost down → `locked` (release does NOT commit; Confirm does)
+ *   - a locked ghost can be grabbed again → `following`, as many times as wanted
+ *
+ * Rotate / nudge work in BOTH `following` and `locked`. A plain card tap (no
+ * drag) selects into `locked` at a default spot so the ghost is immediately
+ * adjustable.
  */
 
 export type PlacementState = 'idle' | 'following' | 'locked';
@@ -25,9 +25,6 @@ export type GhostState<T extends string> = {
   y2?: number;
   portalStage: 'entry' | 'exit';
 };
-
-/** After a drop, whether the ghost should keep following the pointer. */
-export type DropResult = 'follow' | 'lock';
 
 export type MachineDeps<T extends string> = {
   isRotatable: (type: T) => boolean;
@@ -48,36 +45,45 @@ export class PlacementMachine<T extends string> {
     return this.state === 'following';
   }
 
-  /** Enter placement. Touch starts locked (dead-zone); mouse starts following. */
-  select(type: T, x: number, y: number, viaTouch: boolean): void {
-    this.ghost = { type, x, y, rotation: 0, portalStage: 'entry' };
-    this.state = viaTouch ? 'locked' : 'following';
+  get locked(): boolean {
+    return this.state === 'locked';
   }
 
-  /** Pointer moved; repositions the ghost only while following. */
-  move(x: number, y: number): boolean {
+  /**
+   * Enter placement with a fresh ghost. `drag=true` begins a drag immediately
+   * (used when the gesture started on a tray card and is dragging onto the
+   * board); `drag=false` drops it locked at (x, y) (a plain card tap).
+   */
+  select(type: T, x: number, y: number, drag: boolean): void {
+    this.ghost = { type, x, y, rotation: 0, portalStage: 'entry' };
+    this.state = drag ? 'following' : 'locked';
+  }
+
+  /** Grab a locked ghost to start dragging it again. */
+  grab(): boolean {
+    if (this.state !== 'locked' || !this.ghost) return false;
+    this.state = 'following';
+    return true;
+  }
+
+  /** Move the active endpoint while dragging. */
+  drag(x: number, y: number): boolean {
     if (this.state !== 'following' || !this.ghost) return false;
     this.setActive(x, y);
     return true;
   }
 
   /**
-   * Pointer pressed/dropped at a point. Commits the active endpoint, then:
-   *  - portal ENTRY advances to EXIT and keeps following,
-   *  - touch keeps following (so a drag can fine-tune),
-   *  - mouse locks (so the cursor can leave for Confirm without dragging it).
+   * Release (pointer up) — set the ghost down. A portal ENTRY release advances
+   * to the EXIT endpoint (still needs a second drag); otherwise → locked.
    */
-  drop(x: number, y: number, viaTouch: boolean): DropResult {
-    if (!this.ghost || this.state === 'idle') return 'lock';
-    this.setActive(x, y);
+  release(): void {
+    if (this.state !== 'following' || !this.ghost) return;
     const g = this.ghost;
     if (this.deps.isPortal(g.type) && g.portalStage === 'entry') {
       g.portalStage = 'exit';
-      this.state = 'following';
-      return 'follow';
     }
-    this.state = viaTouch ? 'following' : 'locked';
-    return this.state === 'following' ? 'follow' : 'lock';
+    this.state = 'locked';
   }
 
   /** Rotate the ghost. Works in following AND locked; no-op for fixed parts. */
@@ -106,12 +112,13 @@ export class PlacementMachine<T extends string> {
     this.state = 'idle';
   }
 
-  /** True when the ghost is a portal whose two endpoints are both placed. */
+  /** True when a portal's second (exit) endpoint has actually been placed. */
   isPortalComplete(): boolean {
     return (
       !!this.ghost &&
       this.deps.isPortal(this.ghost.type) &&
-      this.ghost.portalStage === 'exit'
+      this.ghost.x2 !== undefined &&
+      this.ghost.y2 !== undefined
     );
   }
 

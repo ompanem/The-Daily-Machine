@@ -33,7 +33,7 @@ const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (tou
 const RUN_ZOOM = 1.4;
 const PANEL_HALF_H = 88; // half-height of the place panel
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
-const TAP_SLOP = 10; // px of movement before a press counts as a drag, not a tap
+const DRAG_THRESH = 12; // px before a card press commits to place (vertical) vs scroll (horizontal)
 const TRAY_EASE = 0.2; // tray content eases toward its scroll target each frame
 const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 
@@ -101,17 +101,23 @@ export class MachineSim extends Scene {
     isPortal: (t) => t === 'portal',
   });
   private ghostView: PartView | null = null;
-  /** The non-portal ghost eases toward this target each frame. */
-  private ghostTarget = { x: 0, y: 0, rot: 0 };
+  /** The non-portal ghost eases toward this target each frame (position only). */
+  private ghostTarget = { x: 0, y: 0 };
+  /** Rotation indicator (arrow on the ghost). */
+  private rotArrow!: Phaser.GameObjects.Container;
+  private rotText!: Phaser.GameObjects.Text;
 
   // input routing / tray scrolling
-  private trayDragging = false;
+  private inputMode: 'none' | 'pendingCard' | 'placing' | 'trayScroll' = 'none';
+  private pendingCardType: PlaceablePartType | null = null;
+  private dragStartX = 0;
+  private dragStartY = 0;
   private trayMoved = false;
-  private trayStartPointerX = 0;
   private trayStartContentX = 0;
   private trayLastPointerX = 0;
   private trayVel = 0;
   private trayTargetX = 0;
+  private panelVisible = false;
   private leftChevron!: Phaser.GameObjects.Container;
   private rightChevron!: Phaser.GameObjects.Container;
 
@@ -153,7 +159,9 @@ export class MachineSim extends Scene {
     this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
     this.marbleBaseScale = this.marble.scaleY;
 
-    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer]);
+    this.buildRotArrow();
+
+    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.rotArrow, this.marbleShadow, this.marble, this.fxLayer]);
 
     for (let i = 0; i < 18; i++) {
       const t = this.add.image(0, 0, TEX.marble).setVisible(false);
@@ -306,20 +314,25 @@ export class MachineSim extends Scene {
   // placement flow
   // ======================================================================
 
-  private selectType(type: PlaceablePartType, viaTouch: boolean): void {
+  /**
+   * Enter placement. `drag` = the gesture is already dragging (came off a card
+   * drag), so the ghost starts following; otherwise it's a tap and the ghost is
+   * dropped locked at (x, y).
+   */
+  private beginPlacement(type: PlaceablePartType, x: number, y: number, drag: boolean): void {
     if (this.playing) return;
-    this.machine.select(type, WORLD_WIDTH / 2, WORLD_HEIGHT / 2, viaTouch);
+    this.machine.select(type, x, y, drag);
     this.buildGhost();
-    this.showPlacePanel(true);
     this.showToast(
       type === 'portal'
-        ? 'place ENTRY on the board, then EXIT, then Confirm'
-        : viaTouch
-          ? 'tap the board to place, then Confirm'
-          : 'move over the board & click to place, then Confirm'
+        ? 'drag ENTRY onto the board, release, then grab again for EXIT'
+        : drag
+          ? 'drag onto the board & release, then Confirm'
+          : 'drag the ghost to place it, then Confirm'
     );
     this.evaluateGhost();
     this.highlightSelectedCard(type);
+    this.syncPanel();
     this.updateChevrons();
   }
 
@@ -328,9 +341,42 @@ export class MachineSim extends Scene {
     this.ghostView?.root.destroy();
     this.ghostView = null;
     this.guide.clear();
-    this.showPlacePanel(false);
+    this.rotArrow.setVisible(false);
+    this.rotText.setVisible(false);
+    this.inputMode = 'none';
+    this.pendingCardType = null;
+    this.syncPanel();
     this.highlightSelectedCard(null);
     this.updateChevrons();
+  }
+
+  /** Panel is shown only in the LOCKED state (hidden while dragging/idle). */
+  private syncPanel(): void {
+    this.showPlacePanel(this.machine.locked);
+  }
+
+  // --- rotation indicator -------------------------------------------------
+
+  private buildRotArrow(): void {
+    const g = this.add.graphics();
+    // An arrow pointing along the part's +x (its rotation) in world units.
+    g.lineStyle(4, COLORS.chalk, 0.95).lineBetween(0, 0, 54, 0);
+    g.fillStyle(COLORS.chalk, 0.95).fillTriangle(54, -9, 54, 9, 70, 0);
+    this.rotArrow = this.add.container(0, 0, [g]).setVisible(false);
+  }
+
+  /** Show the arrow + degree readout for a rotatable ghost; hide otherwise. */
+  private updateRotationIndicator(): void {
+    const g = this.machine.ghost;
+    const show = !!g && PART_CATALOG[g.type].rotatable;
+    this.rotArrow.setVisible(show);
+    if (g && show) {
+      this.rotArrow.setRotation(g.rotation);
+      const deg = Math.round((g.rotation * 180) / Math.PI);
+      this.rotText.setText(`${deg}°`).setVisible(true);
+    } else {
+      this.rotText.setVisible(false);
+    }
   }
 
   /**
@@ -355,14 +401,17 @@ export class MachineSim extends Scene {
     });
     this.ghostView.root.setAlpha(0.7);
     this.ghostLayer.add(this.ghostView.root);
-    this.ghostTarget = { x: g.x, y: g.y, rot: g.rotation };
+    this.ghostTarget = { x: g.x, y: g.y };
     this.ghostView.root.setPosition(g.x, g.y);
+    this.updateRotationIndicator();
   }
 
   /**
-   * Reflect the machine's ghost into the view. Non-portal ghosts are just
-   * retargeted (update() eases the existing object toward it — no rebuild).
-   * Portals have two fixed endpoints, so they rebuild (rare, and snappy).
+   * Reflect the machine's ghost into the view. Position eases via the lerp
+   * target; ROTATION is applied directly and immediately here (a discrete
+   * control) so it can never be lost to update-loop timing — this was the
+   * rotation bug: rotation only rode the position lerp toward `ghostTarget.rot`
+   * and never had an explicit, verifiable apply.
    */
   private syncGhost(): void {
     const g = this.machine.ghost;
@@ -370,8 +419,10 @@ export class MachineSim extends Scene {
     if (g.type === 'portal') {
       this.buildGhost();
     } else {
-      this.ghostTarget = { x: g.x, y: g.y, rot: g.rotation };
+      this.ghostTarget = { x: g.x, y: g.y };
+      this.ghostView.root.setRotation(g.rotation);
     }
+    this.updateRotationIndicator();
     this.evaluateGhost();
   }
 
@@ -615,20 +666,33 @@ export class MachineSim extends Scene {
    * target. Nothing tweens trayContent.x directly, so nothing fights this loop.
    */
   private updateTrayScroll(): void {
-    if (!this.trayDragging) {
+    if (this.inputMode !== 'trayScroll') {
       this.trayContent.x = Phaser.Math.Linear(this.trayContent.x, this.trayTargetX, TRAY_EASE);
     }
     this.updateChevrons();
   }
 
-  /** Ease the (non-portal) ghost toward its target so it never stutters. */
+  /**
+   * Ease the (non-portal) ghost POSITION toward its target so it never stutters
+   * when the webview throttles move events. Rotation is applied directly in
+   * syncGhost (not here) so it's instant and unambiguous.
+   */
   private updateGhostLerp(): void {
     const g = this.machine.ghost;
-    if (!g || !this.ghostView || g.type === 'portal') return;
+    if (!g || !this.ghostView) return;
     const root = this.ghostView.root;
-    root.x = Phaser.Math.Linear(root.x, this.ghostTarget.x, GHOST_LERP);
-    root.y = Phaser.Math.Linear(root.y, this.ghostTarget.y, GHOST_LERP);
-    root.rotation = Phaser.Math.Linear(root.rotation, this.ghostTarget.rot, GHOST_LERP);
+    if (g.type !== 'portal') {
+      root.x = Phaser.Math.Linear(root.x, this.ghostTarget.x, GHOST_LERP);
+      root.y = Phaser.Math.Linear(root.y, this.ghostTarget.y, GHOST_LERP);
+      // Keep the rotation arrow pinned to the eased ghost position.
+      if (this.rotArrow.visible) this.rotArrow.setPosition(root.x, root.y);
+    }
+    // Float the degree readout above the ghost, in readable screen space.
+    if (this.rotText.visible) {
+      const gx = g.type === 'portal' ? g.x : root.x;
+      const gy = g.type === 'portal' ? g.y : root.y;
+      this.rotText.setPosition(this.cam.ox + gx * this.cam.scale, this.cam.oy + gy * this.cam.scale - 30);
+    }
   }
 
   override update(_time: number, delta: number): void {
@@ -713,6 +777,13 @@ export class MachineSim extends Scene {
     this.dayChipText = this.add.text(0, HUD_H / 2, '', { fontFamily: 'monospace', fontSize: '12px', color: CSS.dim }).setOrigin(1, 0.5);
 
     this.toast = this.add.text(0, HUD_H + 10, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 } }).setOrigin(0.5, 0).setAlpha(0);
+
+    // Screen-space degree readout that floats above the ghost (kept readable).
+    this.rotText = this.add
+      .text(0, 0, '', { fontFamily: 'Arial Black', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 5, y: 2 } })
+      .setOrigin(0.5, 1)
+      .setDepth(DEPTH_PANEL)
+      .setVisible(false);
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
@@ -775,12 +846,8 @@ export class MachineSim extends Scene {
     card.setData('coinText', coinText);
     card.setData('glow', glow);
     card.setSize(w, h);
-    card.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains);
-    card.on('pointerup', (p: Phaser.Input.Pointer) => {
-      if (this.trayMoved) return; // was a scroll, not a tap
-      if (card.getData('affordable') === false) return;
-      this.selectType(type, p.wasTouch);
-    });
+    // No per-card input handler: press/drag/tap is resolved geometrically in the
+    // scene's pointer routing (cardTypeAt) so a card press can flow into a drag.
     return card;
   }
 
@@ -857,12 +924,22 @@ export class MachineSim extends Scene {
   }
 
   private showPlacePanel(show: boolean): void {
+    if (show === this.panelVisible) return; // idempotent — don't re-tween
+    this.panelVisible = show;
+    this.tweens.killTweensOf(this.placePanel);
     if (show) {
       this.placePanel.setVisible(true);
       this.placePanel.y = this.placePanelHiddenY();
       this.tweens.add({ targets: this.placePanel, y: this.placePanelY, duration: 220, ease: 'Back.out' });
     } else {
-      this.tweens.add({ targets: this.placePanel, y: this.placePanelHiddenY(), duration: 180, onComplete: () => this.placePanel.setVisible(false) });
+      this.tweens.add({
+        targets: this.placePanel,
+        y: this.placePanelHiddenY(),
+        duration: 180,
+        onComplete: () => {
+          if (!this.panelVisible) this.placePanel.setVisible(false);
+        },
+      });
     }
   }
 
@@ -906,65 +983,84 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
-    // PLACEMENT: pointer is claimed by the board only when a part is selected.
+    // SELECTED: pressing on/near the locked ghost grabs it to drag again.
     if (this.machine.selected) {
-      if (!this.inBoardZone(p)) return;
-      const { wx, wy, fingerWy, touch } = this.pointerGhostWorld(p);
-      const wasPortalEntry = this.machine.ghost?.type === 'portal' && this.machine.ghost.portalStage === 'entry';
-      this.machine.drop(wx, wy, touch);
-      if (touch) this.drawGuide(wx, fingerWy, wy);
-      else this.guide.clear();
-      this.syncGhost();
-      if (wasPortalEntry && this.machine.ghost?.portalStage === 'exit') {
-        this.showToast('now place the EXIT, then Confirm');
+      if (this.machine.locked && this.inBoardZone(p) && this.pointerNearGhost(p)) {
+        this.machine.grab();
+        this.inputMode = 'placing';
+        this.syncPanel(); // hide panel while dragging
+        this.dragGhostTo(p);
       }
       return;
     }
-    // TRAY: a drag starting in the tray band scrolls the tray (never the board).
-    if (p.y > this.scale.height - TRAY_H) {
-      this.trayDragging = true;
-      this.trayMoved = false;
-      this.trayVel = 0;
-      this.trayStartPointerX = p.x;
-      this.trayLastPointerX = p.x;
-      this.trayStartContentX = this.trayContent.x;
+    // IDLE: figure out what the tray-band press is for.
+    if (p.y <= this.scale.height - TRAY_H) return;
+    this.trayMoved = false;
+    if (this.overChevron(p)) return; // let the chevron's own handler page it
+
+    this.dragStartX = p.x;
+    this.dragStartY = p.y;
+    this.trayStartContentX = this.trayContent.x;
+    this.trayLastPointerX = p.x;
+    this.trayVel = 0;
+    const type = this.cardTypeAt(p);
+    if (type) {
+      // Pressed a card: defer — up-drag places it, sideways-drag scrolls, tap selects.
+      this.inputMode = 'pendingCard';
+      this.pendingCardType = type;
+    } else {
+      // Pressed empty tray: scroll.
+      this.inputMode = 'trayScroll';
     }
   }
 
   private onPointerMove(p: Phaser.Input.Pointer): void {
-    if (this.machine.selected) {
-      // Reposition only while following (mouse hover pre-drop, or a touch drag)
-      // and only over the board — a locked ghost never chases a stray pointer.
-      if (this.machine.following && this.inBoardZone(p)) {
-        const { wx, wy, fingerWy, touch } = this.pointerGhostWorld(p);
-        this.machine.move(wx, wy);
-        if (touch) this.drawGuide(wx, fingerWy, wy);
-        else this.guide.clear();
-        this.syncGhost();
+    if (this.inputMode === 'placing') {
+      this.dragGhostTo(p);
+      return;
+    }
+    if (this.inputMode === 'pendingCard') {
+      const dx = p.x - this.dragStartX;
+      const dy = p.y - this.dragStartY;
+      if (Math.abs(dx) > DRAG_THRESH && Math.abs(dx) >= Math.abs(dy)) {
+        // Sideways → scroll the tray.
+        this.inputMode = 'trayScroll';
+        this.trayScrollTo(p);
+      } else if (Math.abs(dy) > DRAG_THRESH && this.pendingCardType) {
+        // Up onto the board → pick the card up as a drag.
+        const { wx, wy } = this.pointerGhostWorld(p);
+        this.beginPlacement(this.pendingCardType, wx, wy, true);
+        this.inputMode = 'placing';
+        this.dragGhostTo(p);
       }
       return;
     }
-    if (this.trayDragging) {
-      const dx = p.x - this.trayStartPointerX;
-      if (Math.abs(dx) > TAP_SLOP) this.trayMoved = true;
-      this.trayVel = p.x - this.trayLastPointerX;
-      this.trayLastPointerX = p.x;
-      this.trayContent.x = this.clampTray(this.trayStartContentX + dx);
-      this.trayTargetX = this.trayContent.x;
-    }
+    if (this.inputMode === 'trayScroll') this.trayScrollTo(p);
   }
 
   private onPointerUp(_p: Phaser.Input.Pointer): void {
-    if (this.trayDragging) {
-      // Fling: hand the release velocity to the eased scroll target.
+    if (this.inputMode === 'placing') {
+      // Release sets the ghost down (locked). Does NOT commit — Confirm does.
+      this.machine.release();
+      this.guide.clear();
+      this.syncGhost();
+      this.syncPanel(); // show panel
+      if (this.machine.ghost?.type === 'portal' && !this.machine.isPortalComplete()) {
+        this.showToast('grab again to drag the EXIT, then Confirm');
+      }
+    } else if (this.inputMode === 'pendingCard' && this.pendingCardType) {
+      // A tap (no drag) selects into a locked ghost at board center.
+      this.beginPlacement(this.pendingCardType, WORLD_WIDTH / 2, WORLD_HEIGHT / 2, false);
+    } else if (this.inputMode === 'trayScroll') {
       this.trayTargetX = this.clampTray(this.trayContent.x + this.trayVel * TRAY_FLING);
     }
-    this.trayDragging = false;
+    this.inputMode = 'none';
+    this.pendingCardType = null;
   }
 
   private onWheel(dx: number, dy: number): void {
     if (this.machine.selected) {
-      // Wheel rotates the ghost (bonus alongside the Rotate button).
+      // Wheel rotates the ghost (works in following AND locked).
       if (this.machine.rotate((dy > 0 ? 1 : -1) * (Math.PI / 24))) this.syncGhost();
       return;
     }
@@ -973,13 +1069,64 @@ export class MachineSim extends Scene {
     this.trayTargetX = this.clampTray(this.trayTargetX - amt * 0.6);
   }
 
-  /** Page the tray by ~3 cards when a chevron is clicked. */
+  /** Drag the ghost to follow a pointer (lifted 80px on touch, with a guide). */
+  private dragGhostTo(p: Phaser.Input.Pointer): void {
+    const { wx, wy, fingerWy, touch } = this.pointerGhostWorld(p);
+    this.machine.drag(wx, wy);
+    if (touch) this.drawGuide(wx, fingerWy, wy);
+    else this.guide.clear();
+    this.syncGhost();
+  }
+
+  private trayScrollTo(p: Phaser.Input.Pointer): void {
+    this.trayMoved = true;
+    this.trayVel = p.x - this.trayLastPointerX;
+    this.trayLastPointerX = p.x;
+    this.trayContent.x = this.clampTray(this.trayStartContentX + (p.x - this.dragStartX));
+    this.trayTargetX = this.trayContent.x;
+  }
+
+  /** True when the pointer is on/near the ghost's active endpoint (grab test). */
+  private pointerNearGhost(p: Phaser.Input.Pointer): boolean {
+    const g = this.machine.ghost;
+    if (!g) return false;
+    const wx = (p.x - this.cam.ox) / this.cam.scale;
+    const wy = (p.y - this.cam.oy) / this.cam.scale;
+    const exit = g.type === 'portal' && g.portalStage === 'exit';
+    const ax = exit ? (g.x2 ?? g.x) : g.x;
+    const ay = exit ? (g.y2 ?? g.y) : g.y;
+    const r = PART_CATALOG[g.type].footprintRadius + 40;
+    return this.dist2(wx, wy, ax, ay) <= r * r;
+  }
+
+  /** The affordable card type under a tray-band pointer, or null. */
+  private cardTypeAt(p: Phaser.Input.Pointer): PlaceablePartType | null {
+    if (p.y < this.scale.height - TRAY_H) return null;
+    for (let i = 0; i < this.cards.length; i++) {
+      const screenX = this.trayContent.x + TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
+      if (Math.abs(p.x - screenX) <= CARD_W / 2) {
+        const card = this.cards[i];
+        if (!card || card.getData('affordable') === false) return null;
+        return card.getData('type') as PlaceablePartType;
+      }
+    }
+    return null;
+  }
+
+  private overChevron(p: Phaser.Input.Pointer): boolean {
+    const near = (c: Phaser.GameObjects.Container): boolean =>
+      c.alpha > 0.1 && Math.abs(p.x - c.x) <= 24 && Math.abs(p.y - c.y) <= 24;
+    return near(this.leftChevron) || near(this.rightChevron);
+  }
+
+  /** Page the tray by ~3 cards when a chevron is tapped. */
   private pageTray(dir: number): void {
     this.trayTargetX = this.clampTray(this.trayTargetX - dir * CARD_STRIDE * 3);
   }
 
+  /** Board region excludes the place panel only while it's actually shown. */
   private placePanelScreenTop(): number {
-    return this.machine.selected ? this.placePanelY - PANEL_HALF_H : this.scale.height;
+    return this.panelVisible ? this.placePanelY - PANEL_HALF_H : this.scale.height;
   }
 
   private trayMinX(): number {
