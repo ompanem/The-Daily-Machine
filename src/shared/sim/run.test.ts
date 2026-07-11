@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { simulate } from './simulate';
 import { hashKeyframes } from './hash';
 import { buildRunLevel, getLevel, seedForDay } from './levels';
-import { WORLD_WIDTH, WORLD_HEIGHT, MARBLE_RADIUS, DEFAULT_SEED } from './constants';
+import { WORLD_WIDTH, WORLD_HEIGHT, MARBLE_RADIUS, DEFAULT_SEED, MAX_STEPS } from './constants';
+import { DEFAULT_MAX_PARTS } from './levels';
 import type { PlacedPart } from '../placement';
 
 function placed(over: Partial<PlacedPart> & { type: PlacedPart['type'] }): PlacedPart {
@@ -86,6 +87,25 @@ describe('board-edge outcomes', () => {
       expect(k.y).toBeGreaterThanOrEqual(0);
       expect(k.y).toBeLessThanOrEqual(WORLD_HEIGHT);
     }
+  });
+
+  it(`simulates a full board (${DEFAULT_MAX_PARTS} parts) within the step budget`, () => {
+    // Sim health at capacity: a MAX_PARTS board must still terminate deterministically
+    // within MAX_STEPS. Lay non-overlapping ramps in a grid (>110u apart > 55+55 radii).
+    const board: PlacedPart[] = [];
+    for (let i = 0; i < DEFAULT_MAX_PARTS; i++) {
+      const col = i % 7;
+      const row = Math.floor(i / 7);
+      board.push(placed({ id: `g${i}`, type: 'ramp', x: 130 + col * 130, y: 220 + row * 130, rotation: 0.2 }));
+    }
+    const level = getLevel(1);
+    const r = simulate({ seed: seedForDay(level.id, '2026-07-11'), level: buildRunLevel(level, board) });
+    expect(r.keyframes.length).toBeGreaterThan(0);
+    expect(r.keyframes.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(['goal', 'floored', 'stuck', 'timeout']).toContain(r.outcome);
+    // Determinism holds at scale.
+    const r2 = simulate({ seed: seedForDay(level.id, '2026-07-11'), level: buildRunLevel(level, board) });
+    expect(hashKeyframes(r2.keyframes)).toBe(hashKeyframes(r.keyframes));
   });
 
   it('a goal sitting near the floor still counts as a win, not a floor-out', () => {

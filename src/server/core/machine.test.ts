@@ -45,12 +45,11 @@ import {
   commitPlacement,
   getAllParts,
   getDays,
-  getPointsSpent,
-  getPortalCount,
+  hasPlacedToday,
+  resetUserPlacement,
   clearBoard,
   postBoardKeys,
   officialRunKey,
-  storeOfficialPath,
 } from './machine';
 
 const POST = 't3_abc';
@@ -75,9 +74,9 @@ beforeEach(() => {
 
 describe('cumulative board across days', () => {
   it('getAllParts unions every indexed day', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100), 3);
-    await commitPlacement(POST, '2026-07-09', part('d2-1', 200, 200), 3);
-    await commitPlacement(POST, '2026-07-09', part('d2-2', 300, 300), 3);
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    await commitPlacement(POST, '2026-07-09', part('d2-1', 200, 200));
+    await commitPlacement(POST, '2026-07-09', part('d2-2', 300, 300));
 
     expect((await getDays(POST)).sort()).toEqual(['2026-07-08', '2026-07-09']);
     const all = await getAllParts(POST);
@@ -86,23 +85,21 @@ describe('cumulative board across days', () => {
 });
 
 describe('postBoardKeys (pure) — the whole-post key set', () => {
-  it('includes official-run, day index, and per-day parts/seq/path for each day', () => {
+  it('includes official-run, day index, and per-day parts/seq for each day', () => {
     const keys = postBoardKeys(POST, ['2026-07-08', '2026-07-09']);
     expect(keys).toContain(officialRunKey(POST));
     expect(keys).toContain(`machine:${POST}:days`);
     for (const day of ['2026-07-08', '2026-07-09']) {
       expect(keys).toContain(`machine:${POST}:${day}:parts`);
       expect(keys).toContain(`seq:${POST}:${day}`);
-      expect(keys).toContain(`path:${POST}:${day}`);
     }
   });
 });
 
 describe('clearBoard wipes the whole post (multi-day)', () => {
-  it('removes parts from ALL days, the official run, path, and the day index', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100), 3);
-    await commitPlacement(POST, '2026-07-09', part('d2-1', 200, 200), 3);
-    await storeOfficialPath(POST, '2026-07-08', [{ t: 0, x: 1, y: 2 }]);
+  it('removes parts from ALL days, the official run, and the day index', async () => {
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    await commitPlacement(POST, '2026-07-09', part('d2-1', 200, 200));
     await h.redis.set(officialRunKey(POST), '{"stored":true}');
 
     expect((await getAllParts(POST)).length).toBe(2);
@@ -112,31 +109,31 @@ describe('clearBoard wipes the whole post (multi-day)', () => {
     expect(await getAllParts(POST)).toEqual([]);
     expect(await getDays(POST)).toEqual([]);
     expect(await h.redis.get(officialRunKey(POST))).toBeUndefined();
-    expect(await h.redis.get(`path:${POST}:2026-07-08`)).toBeUndefined();
   });
 
-  it('does NOT touch points/portal counters', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100), 3);
-    // commitPlacement debited points for the author on that day.
-    expect(await h.redis.get(`points:${POST}:2026-07-08:u1`)).toBe('3');
+  it('does NOT touch per-user placement flags', async () => {
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
     await clearBoard(POST);
-    expect(await h.redis.get(`points:${POST}:2026-07-08:u1`)).toBe('3');
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
   });
 });
 
-describe('day rollover — points and portal counters are day-keyed', () => {
-  it('a new day starts fresh while the old day retains its spend', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100), 3);
-    const portal: PlacedPart = { ...part('d1-p', 400, 400), type: 'portal', x2: 500, y2: 500 };
-    await commitPlacement(POST, '2026-07-08', portal, 8);
+describe('one part per player per day', () => {
+  it('commitPlacement marks the author as done for that day only', async () => {
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
+    // A different day is fresh (the daily rollover re-enables placement).
+    expect(await hasPlacedToday(POST, '2026-07-09', 'u1')).toBe(false);
+    // A different user is independent.
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u2')).toBe(false);
+  });
 
-    // Day A accrued spend + portal; day B is untouched (fresh 10 points, 0 portals).
-    expect(await getPointsSpent(POST, '2026-07-08', 'u1')).toBe(11);
-    expect(await getPortalCount(POST, '2026-07-08', 'u1')).toBe(1);
-    expect(await getPointsSpent(POST, '2026-07-09', 'u1')).toBe(0);
-    expect(await getPortalCount(POST, '2026-07-09', 'u1')).toBe(0);
-
-    // ...but the parts from day A remain on the cumulative board.
-    expect((await getAllParts(POST)).length).toBe(2);
+  it('resetUserPlacement clears a user\'s flag (dev tool)', async () => {
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    await resetUserPlacement(POST, '2026-07-08', 'u1');
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(false);
+    // The part stays on the board — only eligibility resets.
+    expect((await getAllParts(POST)).length).toBe(1);
   });
 });

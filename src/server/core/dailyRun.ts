@@ -15,7 +15,6 @@ import {
   officialRunKey,
   resetBoardParts,
   setLevelNumber,
-  storeOfficialPath,
 } from './machine';
 
 // --- Redis keys ----------------------------------------------------------
@@ -102,10 +101,9 @@ export async function runDailyCycle(
 async function computeAndStoreReport(postId: string, day: string): Promise<DailyRunReport> {
   const { result, levelNum, level, placed } = await simulateOfficial(postId, day);
 
-  // Store official run + tomorrow's proximity corridor.
+  // Store the authoritative official run.
   const run = officialRunRecord(postId, day, result, placed.length);
   await redis.set(officialRunKey(postId), JSON.stringify(run));
-  await storeOfficialPath(postId, day, result.keyframes);
 
   // Credit only PLACED parts (they carry an author); seed scaffolding does not.
   const contactParts: ContactPart[] = placed.map((p) => ({
@@ -186,7 +184,9 @@ export function buildDailyComment(r: DailyRunReport): string {
   if (r.solved) {
     lines.push(`# 🎉 SOLVED! Level ${r.level} cleared!`);
     lines.push('');
-    lines.push(`The marble reached the goal — built by **${r.contributorCount}** contributor(s). ${bar} 100%`);
+    lines.push(
+      `The marble reached the goal — built by **${r.contributorCount}** engineer${r.contributorCount === 1 ? '' : 's'} today. ${bar} 100%`
+    );
     if (r.goldenCog) {
       lines.push('');
       lines.push(`🥇 **Golden Cog** — u/${r.goldenCog.author}'s ${r.goldenCog.type} drove it home.`);
@@ -215,6 +215,8 @@ export function buildDailyComment(r: DailyRunReport): string {
     lines.push(`🔧 **Wrench** — the marble came to rest at u/${r.wrench.author}'s ${r.wrench.type}. So close — tomorrow's the day.`);
   }
   lines.push('');
-  lines.push(`Contributors today: **${r.contributorCount}**. ⏭️ Next run in 24h.`);
+  lines.push(
+    `**${r.contributorCount}** engineer${r.contributorCount === 1 ? '' : 's'} placed a part today (one each). ⏭️ Next run in 24h.`
+  );
   return lines.join('\n');
 }

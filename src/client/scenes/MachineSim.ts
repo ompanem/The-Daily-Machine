@@ -17,7 +17,7 @@ import {
 } from '../../shared/sim';
 import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
 import { type PlacedPart } from '../../shared/placement';
-import { validatePlacement, DAILY_POINTS } from '../../shared/economy';
+import { validatePlacement, type PlacementContext } from '../../shared/economy';
 import type {
   MachineStateResponse,
   MachineVersionResponse,
@@ -471,6 +471,7 @@ export class MachineSim extends Scene {
       ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
       ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
     });
+    view.cone?.setAlpha(0.32); // fainter force-zone cone on placed fans
     this.partsLayer.add(view.root);
     this.placedViews.push({
       view,
@@ -495,17 +496,28 @@ export class MachineSim extends Scene {
     }
   }
 
+  /** True when the board has reached its per-level capacity. */
+  private boardFull(): boolean {
+    return !!this.state && this.state.parts.length >= this.state.maxParts;
+  }
+
   private updateHud(): void {
-    const remaining = this.state?.remainingPoints ?? DAILY_POINTS;
-    const portals = this.state?.portalsPlacedToday ?? 0;
-    this.pointsChipText.setText(`⚙ ${remaining}/${DAILY_POINTS} pts`);
-    // Cheap presence: distinct authors among TODAY's parts ("N engineers today").
+    // Left chip: this player's one-part-per-day placement status.
+    const placed = this.state?.hasPlacedToday ?? false;
+    this.pointsChipText
+      .setText(placed ? '✓ placed today' : '⚙ your part awaits')
+      .setColor(placed ? CSS.green : CSS.brass);
+    // Right chip: presence (distinct authors among TODAY's parts) + capacity.
     const day = this.state?.day;
     const engineers = new Set(
       (this.state?.parts ?? []).filter((p) => p.placedDay === day).map((p) => p.authorUserId)
     ).size;
     const eng = engineers === 1 ? '1 engineer' : `${engineers} engineers`;
-    this.dayChipText.setText(`👷 ${eng} today  ·  ${portals}/1 portal`);
+    const count = this.state?.parts.length ?? 0;
+    const cap = this.state?.maxParts ?? 0;
+    this.dayChipText.setText(
+      this.boardFull() ? `board full · ${count}/${cap}` : `👷 ${eng} today · ${count}/${cap}`
+    );
   }
 
   private async loadDailyReport(): Promise<void> {
@@ -890,6 +902,7 @@ export class MachineSim extends Scene {
       ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
     });
     this.ghostView.root.setAlpha(0.7);
+    this.ghostView.cone?.setAlpha(1); // bright force-zone cone while placing a fan
     this.ghostLayer.add(this.ghostView.root);
     this.ghostTarget = { x: g.x, y: g.y };
     this.ghostView.root.setPosition(g.x, g.y);
@@ -993,23 +1006,28 @@ export class MachineSim extends Scene {
     };
   }
 
+  /** The placement rules context from the current server state. */
+  private placeCtx(): PlacementContext {
+    const s = this.state;
+    return {
+      existing: s?.parts ?? [],
+      hasPlacedToday: s?.hasPlacedToday ?? false,
+      boardPartCount: s?.parts.length ?? 0,
+      maxParts: s?.maxParts ?? Infinity,
+    };
+  }
+
   private evaluateGhost(): void {
     const g = this.machine.ghost;
     if (!g || !this.state) return;
-    const result = validatePlacement(this.ghostReq(), {
-      existing: this.state.parts,
-      yesterdayPath: this.state.yesterdayPath,
-      pointsSpent: this.state.dailyPoints - this.state.remainingPoints,
-      portalCountToday: this.state.portalsPlacedToday,
-    });
+    const result = validatePlacement(this.ghostReq(), this.placeCtx());
     if (result.ok) {
-      const surcharge = result.cost > PART_CATALOG[g.type].cost ? '  (1.5× path)' : '';
-      this.costText.setText(`cost ${result.cost}${surcharge}`).setColor(CSS.green);
+      this.costText.setVisible(false); // no cost to show — the ✓ chip signals ready
       this.ghostView?.root.setAlpha(0.75);
       this.setChipEnabled(this.confirmChip, true);
       if (!this.lastGhostValid) this.pulseChip(this.confirmChip); // pulse once on invalid→valid
     } else {
-      this.costText.setText(result.reason).setColor(CSS.red);
+      this.costText.setText(result.reason).setColor(CSS.red).setVisible(true);
       this.ghostView?.root.setAlpha(0.4);
       this.setChipEnabled(this.confirmChip, false);
     }
@@ -1030,22 +1048,17 @@ export class MachineSim extends Scene {
   }
 
   /**
-   * OPTIMISTIC confirm: the part appears and is debited INSTANTLY, then the POST
-   * reconciles in the background — so placement never waits ~2s on the Devvit
-   * round-trip. On rejection/failure we roll the board + points back and toast.
+   * OPTIMISTIC confirm: the part appears INSTANTLY, then the POST reconciles in
+   * the background — so placement never waits ~2s on the Devvit round-trip. On
+   * rejection/failure we roll the board back and toast. One part per day: the
+   * optimistic state flips hasPlacedToday so the tray/HUD update immediately.
    */
   private async confirmPlacement(): Promise<void> {
     const g = this.machine.ghost;
     if (!g || !this.state || this.confirmChip.getData('enabled') === false) return;
     const req = this.ghostReq();
 
-    // Local validation gives us the cost for the optimistic debit.
-    const check = validatePlacement(req, {
-      existing: this.state.parts,
-      yesterdayPath: this.state.yesterdayPath,
-      pointsSpent: this.state.dailyPoints - this.state.remainingPoints,
-      portalCountToday: this.state.portalsPlacedToday,
-    });
+    const check = validatePlacement(req, this.placeCtx());
     if (!check.ok) {
       this.showToast(`can't place: ${check.reason}`);
       return;
@@ -1072,15 +1085,14 @@ export class MachineSim extends Scene {
     this.state = {
       ...prevState,
       parts: [...prevState.parts, optimistic],
-      remainingPoints: prevState.remainingPoints - check.cost,
-      portalsPlacedToday: prevState.portalsPlacedToday + (g.type === 'portal' ? 1 : 0),
+      hasPlacedToday: true, // one part per day — spent now
     };
     this.cancelPlacement();
     this.addPartView(optimistic);
     this.landPart(optimistic);
     this.refreshTray();
     this.updateHud();
-    this.showToast(`placed ${req.type} for ${check.cost} pts`);
+    this.showToast(`placed your ${req.type} — the machine runs at midnight`);
 
     // Reconcile with the server in the background.
     try {
@@ -1377,8 +1389,8 @@ export class MachineSim extends Scene {
 
   private setupHud(): void {
     const left = this.add.graphics();
-    left.fillStyle(COLORS.panel, 0.9).fillRoundedRect(8, 7, 132, HUD_H - 14, 8);
-    this.pointsChipText = this.add.text(20, HUD_H / 2, '', { fontFamily: 'Arial Black', fontSize: '15px', color: CSS.brass }).setOrigin(0, 0.5);
+    left.fillStyle(COLORS.panel, 0.9).fillRoundedRect(8, 7, 152, HUD_H - 14, 8);
+    this.pointsChipText = this.add.text(18, HUD_H / 2, '', { fontFamily: 'Arial Black', fontSize: '12px', color: CSS.brass }).setOrigin(0, 0.5);
 
     this.dayChipRight = this.add.graphics();
     this.dayChipText = this.add.text(0, HUD_H / 2, '', { fontFamily: 'monospace', fontSize: '12px', color: CSS.dim }).setOrigin(1, 0.5);
@@ -1440,17 +1452,16 @@ export class MachineSim extends Scene {
 
     const iconScale = 40 / Math.max(e.width, e.height);
     const icon = buildPartView(this, type, type === 'portal' ? { x: -14, y: -6, rotation: 0, x2: 14, y2: -6 } : { x: 0, y: -8, rotation: 0 });
+    icon.cone?.setVisible(false); // no force-zone cone on the tiny tray icon
     icon.root.setScale(iconScale);
 
+    // No cost badge: every part is free and equally available (one per day).
     const label = this.add.text(0, h / 2 - 20, e.label, { fontFamily: 'monospace', fontSize: '9px', color: CSS.chalk }).setOrigin(0.5);
-    const coin = this.add.circle(w / 2 - 12, -h / 2 + 12, 11, COLORS.brassDark).setStrokeStyle(2, COLORS.brassLight);
-    const coinText = this.add.text(w / 2 - 12, -h / 2 + 12, `${e.cost}`, { fontFamily: 'Arial Black', fontSize: '12px', color: '#1a1200' }).setOrigin(0.5);
     const glow = this.add.graphics().setVisible(false);
     glow.lineStyle(3, COLORS.green, 1).strokeRoundedRect(-w / 2 - 2, -h / 2 - 2, w + 4, h + 4, 10);
 
-    const card = this.add.container(0, 0, [glow, bg, icon.root, label, coin, coinText]);
+    const card = this.add.container(0, 0, [glow, bg, icon.root, label]);
     card.setData('type', type);
-    card.setData('coinText', coinText);
     card.setData('glow', glow);
     card.setSize(w, h);
     // No per-card input handler: press/drag/tap is resolved geometrically in the
@@ -1458,17 +1469,12 @@ export class MachineSim extends Scene {
     return card;
   }
 
+  /** Dim the whole tray once the player has placed today or the board is full. */
   private refreshTray(): void {
-    const remaining = this.state?.remainingPoints ?? DAILY_POINTS;
-    const portals = this.state?.portalsPlacedToday ?? 0;
+    const available = !(this.state?.hasPlacedToday ?? false) && !this.boardFull();
     for (const card of this.cards) {
-      const type = card.getData('type') as PlaceablePartType;
-      const e = PART_CATALOG[type];
-      const affordable = e.cost <= remaining && !(type === 'portal' && portals >= 1);
-      card.setData('affordable', affordable);
-      card.setAlpha(affordable ? 1 : 0.4);
-      const coinText = card.getData('coinText') as Phaser.GameObjects.Text;
-      coinText.setColor(affordable ? '#1a1200' : CSS.red);
+      card.setData('available', available);
+      card.setAlpha(available ? 1 : 0.4);
     }
   }
 
@@ -1493,7 +1499,7 @@ export class MachineSim extends Scene {
   }
 
   // --- DEV TOOLS (remove before submission) --------------------------------
-  // A 🛠 toggle in the HUD corner expanding to Reset points / Clear board,
+  // A 🛠 toggle in the HUD corner expanding to Reset placement / Clear board,
   // hitting the moderator-guarded /api/dev/* endpoints for fast iteration.
 
   private setupDevPanel(): void {
@@ -1506,7 +1512,7 @@ export class MachineSim extends Scene {
     this.devToggle.setInteractive(new Phaser.Geom.Rectangle(0, 0, 44, 44), Phaser.Geom.Rectangle.Contains);
     this.devToggle.on('pointerdown', () => this.toggleDevPanel()); // fire on down (slop-immune)
 
-    const reset = this.makeButton('Reset points', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-points'));
+    const reset = this.makeButton('Reset placement', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-placement'));
     const clear = this.makeButton('Clear board', 132, 40, COLORS.red, () => void this.runDevAction('clear-board'));
     reset.container.setPosition(0, 0);
     clear.container.setPosition(0, 46);
@@ -1523,7 +1529,7 @@ export class MachineSim extends Scene {
     this.setGroupInteractive(this.devPanel, this.devOpen);
   }
 
-  private async runDevAction(action: 'reset-points' | 'clear-board'): Promise<void> {
+  private async runDevAction(action: 'reset-placement' | 'clear-board'): Promise<void> {
     try {
       const res = await this.timedFetch(`/api/dev/${action}`, { method: 'POST' });
       if (res.status === 403) {
@@ -1534,7 +1540,7 @@ export class MachineSim extends Scene {
         this.showToast('dev: action failed');
         return;
       }
-      this.showToast(action === 'reset-points' ? 'dev: points reset' : 'dev: board cleared');
+      this.showToast(action === 'reset-placement' ? 'dev: placement reset' : 'dev: board cleared');
       await this.loadState(); // re-fetch machine-state so the scene updates now
       if (this.machine.selected) this.evaluateGhost();
     } catch (err) {
@@ -1713,14 +1719,26 @@ export class MachineSim extends Scene {
     this.trayLastPointerX = p.x;
     this.trayVel = 0;
     const type = this.cardTypeAt(p);
-    if (type) {
+    if (type && this.canPlaceNow()) {
       // Pressed a card: defer — up-drag places it, sideways-drag scrolls, tap selects.
       this.inputMode = 'pendingCard';
       this.pendingCardType = type;
     } else {
-      // Pressed empty tray: scroll.
+      // Pressed a card while ineligible → say why; else empty tray → scroll.
+      if (type) this.showToast(this.placeBlockedReason());
       this.inputMode = 'trayScroll';
     }
+  }
+
+  /** Can this player still place today? */
+  private canPlaceNow(): boolean {
+    return !(this.state?.hasPlacedToday ?? false) && !this.boardFull();
+  }
+
+  /** Friendly reason placement is closed for this player right now. */
+  private placeBlockedReason(): string {
+    if (this.boardFull()) return 'the machine is at capacity — watch tonight’s run!';
+    return 'you’ve placed today’s part — the machine runs at midnight';
   }
 
   private onPointerMove(p: Phaser.Input.Pointer): void {
@@ -1891,14 +1909,14 @@ export class MachineSim extends Scene {
     return Math.atan2(Math.sin(a - b), Math.cos(a - b));
   }
 
-  /** The affordable card type under a tray-band pointer, or null. */
+  /** The card type under a tray-band pointer, or null (regardless of availability). */
   private cardTypeAt(p: Phaser.Input.Pointer): PlaceablePartType | null {
     if (p.y < this.scale.height - TRAY_H) return null;
     for (let i = 0; i < this.cards.length; i++) {
       const screenX = this.trayContent.x + TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
       if (Math.abs(p.x - screenX) <= CARD_W / 2) {
         const card = this.cards[i];
-        if (!card || card.getData('affordable') === false) return null;
+        if (!card) return null;
         return card.getData('type') as PlaceablePartType;
       }
     }

@@ -11,6 +11,8 @@ import { TEX } from './textures';
 export type PartView = {
   root: Phaser.GameObjects.Container;
   kind: PlaceablePartType;
+  /** Fan only: the force-zone cone overlay, so callers can set its opacity. */
+  cone?: Phaser.GameObjects.Container;
   /** brief white flash when the marble touches this part */
   flash: () => void;
   /** one-shot reaction (anvil rope snap, trampoline stretch) */
@@ -96,6 +98,7 @@ export function buildPartView(
 
   // Non-portal parts: a device container centered at origin, then positioned.
   const dev = scene.add.container(0, 0);
+  let cone: Phaser.GameObjects.Container | undefined;
 
   switch (type) {
     case 'ramp': {
@@ -130,6 +133,39 @@ export function buildPartView(
       break;
     }
     case 'fan': {
+      // Force-zone cone: a subtle wedge + chevron arrows fading with distance,
+      // pointing along +x local (the fan's facing) so it rotates live with the
+      // part. Added to `root` (below the housing) and exposed as `cone` so the
+      // scene can make it bright on the ghost, faint on placed fans.
+      const coneC = scene.add.container(0, 0);
+      const reach = 118;
+      const near = e.width / 2 - 4;
+      const wedge = scene.add.graphics();
+      wedge.fillStyle(COLORS.portalB, 0.06);
+      wedge.beginPath();
+      wedge.moveTo(near, -12);
+      wedge.lineTo(near + reach, -46);
+      wedge.lineTo(near + reach, 46);
+      wedge.lineTo(near, 12);
+      wedge.closePath();
+      wedge.fillPath();
+      coneC.add(wedge);
+      [0.5, 0.32, 0.17].forEach((a, ci) => {
+        const x = near + 22 + ci * 34;
+        const sy = 9 + ci * 13;
+        for (const oy of [-sy, 0, sy]) {
+          const ch = scene.add.graphics();
+          ch.lineStyle(2.5, COLORS.chalk, a);
+          ch.beginPath();
+          ch.moveTo(x - 6, oy - 6);
+          ch.lineTo(x + 2, oy);
+          ch.lineTo(x - 6, oy + 6);
+          ch.strokePath();
+          coneC.add(ch);
+        }
+      });
+      root.add(coneC);
+      cone = coneC;
       const housing = scene.add.circle(0, 0, e.width / 2, COLORS.steelDark).setStrokeStyle(3, COLORS.steel);
       const blades = scene.add.container(0, 0);
       for (let i = 0; i < 3; i++) {
@@ -205,6 +241,7 @@ export function buildPartView(
   return {
     root,
     kind: type,
+    ...(cone ? { cone } : {}),
     flash: () => scene.tweens.add({ targets: flashOverlay, alpha: 0.8, duration: 70, yoyo: true }),
     trigger,
     destroy,

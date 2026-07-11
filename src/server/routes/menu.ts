@@ -3,7 +3,7 @@ import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
 import { createPost } from '../core/post';
 import { utcDayKey } from '../../shared/day';
-import { clearBoard, resetUserBudget } from '../core/machine';
+import { clearBoard, resetUserPlacement } from '../core/machine';
 import { runDailyCycle } from '../core/dailyRun';
 
 export const menu = new Hono();
@@ -33,16 +33,16 @@ menu.post('/post-create', async (c) => {
 // Post-level moderator menu items for testing placement repeatedly. There is
 // no dev-flag mechanism in this template, so they are just clearly labelled.
 
-menu.post('/reset-points', async (c) => {
+menu.post('/reset-placement', async (c) => {
   const { postId, userId } = context;
   if (!postId || !userId) {
     return c.json<UiResponse>({ showToast: 'Dev: no post/user context' }, 400);
   }
   try {
-    await resetUserBudget(postId, utcDayKey(), userId);
-    return c.json<UiResponse>({ showToast: 'Dev: your points & portal reset for today' }, 200);
+    await resetUserPlacement(postId, utcDayKey(), userId);
+    return c.json<UiResponse>({ showToast: 'Dev: you can place another part today' }, 200);
   } catch (error) {
-    console.error(`Dev reset-points failed: ${error}`);
+    console.error(`Dev reset-placement failed: ${error}`);
     return c.json<UiResponse>({ showToast: 'Dev: reset failed' }, 400);
   }
 });

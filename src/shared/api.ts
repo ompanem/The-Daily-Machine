@@ -25,7 +25,6 @@ export type DecrementResponse = {
 
 import type { Keyframe, SimOutcome } from "./sim/types";
 import type { PlacedPart } from "./placement";
-import type { PathPoint } from "./economy";
 
 export type OfficialRunResponse = {
   type: "official-run";
@@ -82,15 +81,12 @@ export type MachineStateResponse = {
   day: string;
   /** Current level number — so the client test-run builds the same Level the official run uses. */
   level: number;
-  /** All parts placed on the board today (every user's). */
+  /** Every part on the cumulative board (all days, all users). */
   parts: PlacedPart[];
-  /** Placement points this user has left today (10 minus spent). */
-  remainingPoints: number;
-  dailyPoints: number;
-  /** How many portals THIS user has placed today (limit 1). */
-  portalsPlacedToday: number;
-  /** Yesterday's recorded marble path; near it, placement costs 1.5x. */
-  yesterdayPath: PathPoint[];
+  /** Has THIS user already placed their one part today? */
+  hasPlacedToday: boolean;
+  /** Board capacity for the current level; placement closes at this many parts. */
+  maxParts: number;
 };
 
 /**
@@ -124,8 +120,6 @@ export type PlacePartResponse =
       status: "ok";
       /** The part that was just placed (with server-assigned id/author). */
       placed: PlacedPart;
-      /** Points this placement cost (including any proximity multiplier). */
-      cost: number;
       state: MachineStateResponse;
     }
   | {

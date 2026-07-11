@@ -14,7 +14,8 @@ import type {
 import { getReport, officialRunRecord, simulateOfficial } from '../core/dailyRun';
 import { previousUtcDayKey } from '../../shared/day';
 import { findOverlappingPart, validatePlacement } from '../../shared/economy';
-import { isLaunchPart, isPlaceableType } from '../../shared/catalog';
+import type { PlaceablePartType } from '../../shared/catalog';
+import { getLevel } from '../../shared/sim/levels';
 import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
 import {
@@ -23,13 +24,11 @@ import {
   commitPlacement,
   getAllParts,
   getBoardVersion,
-  getPointsSpent,
-  getPortalCount,
-  getYesterdayPath,
+  getLevelNumber,
+  hasPlacedToday,
   nextPartId,
   officialRunKey,
-  resetUserBudget,
-  storeOfficialPath,
+  resetUserPlacement,
 } from '../core/machine';
 
 type ErrorResponse = {
@@ -155,7 +154,6 @@ api.get('/official-run', async (c) => {
   const { result, placed } = await simulateOfficial(postId, day);
   const run = officialRunRecord(postId, day, result, placed.length);
   await redis.set(key, JSON.stringify(run));
-  await storeOfficialPath(postId, day, result.keyframes); // proximity corridor
 
   return c.json<OfficialRunResponse>({ ...run, cached: false });
 });
@@ -217,34 +215,18 @@ api.post('/place-part', async (c) => {
   const body = await c.req.json<PlacePartRequest>();
   const day = utcDayKey();
 
-  if (!isPlaceableType(body.type)) {
-    return c.json<PlacePartResponse>(
-      { type: 'place-part', status: 'rejected', reason: `unknown part type "${body.type}"` },
-      200
-    );
-  }
-  // Launch scope: only the five launch parts may be newly placed, even though
-  // the catalog (and the economy rules) still recognize every historical type.
-  if (!isLaunchPart(body.type)) {
-    return c.json<PlacePartResponse>(
-      { type: 'place-part', status: 'rejected', reason: `part "${body.type}" is not available` },
-      200
-    );
-  }
-  const partType = body.type;
-
-  const [existing, pointsSpent, portalCountToday, yesterdayPath] = await Promise.all([
-    getAllParts(postId), // overlap-check against the whole cumulative board
-    getPointsSpent(postId, day, userId),
-    getPortalCount(postId, day, userId),
-    getYesterdayPath(postId),
+  const [existing, placedToday, levelNum] = await Promise.all([
+    getAllParts(postId), // overlap + capacity against the whole cumulative board
+    hasPlacedToday(postId, day, userId),
+    getLevelNumber(postId),
   ]);
 
+  // One part per player per day + board capacity + geometry + launch scope.
   const result = validatePlacement(body, {
     existing,
-    yesterdayPath,
-    pointsSpent,
-    portalCountToday,
+    hasPlacedToday: placedToday,
+    boardPartCount: existing.length,
+    maxParts: getLevel(levelNum).maxParts,
   });
 
   if (!result.ok) {
@@ -262,7 +244,7 @@ api.post('/place-part', async (c) => {
   const id = await nextPartId(postId, day);
   const placed: PlacedPart = {
     id,
-    type: partType,
+    type: body.type as PlaceablePartType, // validated as a launch part above
     x: body.x,
     y: body.y,
     rotation: body.rotation,
@@ -273,16 +255,10 @@ api.post('/place-part', async (c) => {
     ...(body.y2 !== undefined ? { y2: body.y2 } : {}),
   };
 
-  await commitPlacement(postId, day, placed, result.cost);
+  await commitPlacement(postId, day, placed);
   const state = await buildMachineState(postId, day, userId);
 
-  return c.json<PlacePartResponse>({
-    type: 'place-part',
-    status: 'ok',
-    placed,
-    cost: result.cost,
-    state,
-  });
+  return c.json<PlacePartResponse>({ type: 'place-part', status: 'ok', placed, state });
 });
 
 // --- DEV TOOLS (remove before submission) --------------------------------
@@ -299,7 +275,7 @@ async function isRequestingUserModerator(): Promise<boolean> {
   return list.some((m) => m.username === username);
 }
 
-api.post('/dev/reset-points', async (c) => {
+api.post('/dev/reset-placement', async (c) => {
   const { postId, userId } = context;
   if (!postId || !userId) {
     return c.json<ErrorResponse>({ status: 'error', message: 'no post/user context' }, 400);
@@ -307,8 +283,8 @@ api.post('/dev/reset-points', async (c) => {
   if (!(await isRequestingUserModerator())) {
     return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
   }
-  await resetUserBudget(postId, utcDayKey(), userId);
-  return c.json({ status: 'ok', message: 'points reset' });
+  await resetUserPlacement(postId, utcDayKey(), userId);
+  return c.json({ status: 'ok', message: 'placement reset' });
 });
 
 api.post('/dev/clear-board', async (c) => {

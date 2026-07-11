@@ -38,12 +38,18 @@ highlights what broke and who placed it.
   simulations freely, but the official run is always keyframe playback.
 
 ## Game economy (source of truth)
-- Every user gets 10 placement points per day. Points do NOT bank
-  across days.
-- Part costs: ramp 3, wall 3, trampoline 4, conveyor 4, glue 4, fan 5,
-  balloon 5, magnet 6, portal-pair 8 (max 1 per user per day), anvil 9.
-- Placing within ~100 world units of yesterday's recorded marble path
-  costs 1.5x, rounded up.
+- ONE part per player per day — no points, no per-part costs. Every part
+  is free and equally available. Placing is tracked per-user-per-day
+  (`placed:{post}:{day}:{user}`); a second placement is rejected until the
+  daily rollover ("you've placed today's part — the machine runs at
+  midnight"). validatePlacement enforces: known type → launch part →
+  one-per-day → board capacity → inside bounds → no overlap.
+- Board capacity: per-level `maxParts` (LevelDef, default 60). At capacity
+  placement closes for the day, server-enforced ("the machine is at
+  capacity — watch tonight's run!").
+- Launch scope: only LAUNCH_PARTS (ramp, wall, trampoline, conveyor, fan)
+  are placeable; the other catalog parts stay defined (sim/render) but
+  flagged off.
 - One part placement is permanent for that day's run; no deleting other
   players' parts.
 

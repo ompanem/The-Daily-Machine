@@ -34,11 +34,11 @@
         "endpoint": "/internal/menu/example-form"
       },
       {
-        "label": "Reset my points (dev)",
-        "description": "Dev tool — reset your daily placement budget (remove before submission)",
+        "label": "Reset my placement (dev)",
+        "description": "Dev tool — let yourself place another part today (remove before submission)",
         "location": "post",
         "forUserType": "moderator",
-        "endpoint": "/internal/menu/reset-points"
+        "endpoint": "/internal/menu/reset-placement"
       },
       {
         "label": "Clear board (dev)",

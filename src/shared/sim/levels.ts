@@ -7,11 +7,16 @@ import { placedToSimPart, placedToSimParts, type PlacedPart } from '../placement
  * further and the fixed scaffolding shifts. `seedParts` are present from day one
  * so a level is watchable even with no player placements (low-pop fallback).
  */
+/** Default board capacity: placement closes for the day at this many parts. */
+export const DEFAULT_MAX_PARTS = 60;
+
 export type LevelDef = {
   id: number;
   spawn: Vec2;
   goal: Vec2;
   seedParts: Part[];
+  /** Board capacity for this level (player placements + seed scaffolding). */
+  maxParts: number;
 };
 
 const ramp = (x: number, y: number, angleDeg: number): Part => ({
@@ -26,13 +31,14 @@ const ramp = (x: number, y: number, angleDeg: number): Part => ({
 
 export const LEVELS: LevelDef[] = [
   // Level 1: the original board — gentle, close goal.
-  { id: 1, spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, seedParts: [ramp(300, 500, 18)] },
+  { id: 1, spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, seedParts: [ramp(300, 500, 18)], maxParts: DEFAULT_MAX_PARTS },
   // Level 2: goal pushed to the far corner; a scaffold ramp to build from.
   {
     id: 2,
     spawn: { x: SPAWN.x, y: SPAWN.y },
     goal: { x: 900, y: 1540 },
     seedParts: [ramp(260, 420, 22), ramp(760, 820, -20)],
+    maxParts: DEFAULT_MAX_PARTS,
   },
   // Level 3: goal pushed to the far-bottom corner; terrain shifted.
   {
@@ -40,6 +46,7 @@ export const LEVELS: LevelDef[] = [
     spawn: { x: 120, y: 80 },
     goal: { x: 960, y: 1580 },
     seedParts: [ramp(320, 380, 16), ramp(720, 700, -18), ramp(400, 1050, 20)],
+    maxParts: DEFAULT_MAX_PARTS,
   },
 ];
 
