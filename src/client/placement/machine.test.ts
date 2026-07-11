@@ -74,6 +74,23 @@ describe('PlacementMachine — rotate/nudge work in every selected state', () =>
     expect(m.ghost!.rotation).toBeCloseTo(0.5);
   });
 
+  it('setRotation sets an absolute angle on rotatable parts, in any selected state', () => {
+    const m = machine();
+    m.select('ramp', 0, 0, false); // locked
+    expect(m.setRotation(1.2)).toBe(true);
+    expect(m.ghost!.rotation).toBeCloseTo(1.2);
+    m.grab(); // following
+    expect(m.setRotation(-0.7)).toBe(true);
+    expect(m.ghost!.rotation).toBeCloseTo(-0.7);
+  });
+
+  it('setRotation no-ops on fixed parts', () => {
+    const m = machine();
+    m.select('magnet', 0, 0, false);
+    expect(m.setRotation(1)).toBe(false);
+    expect(m.ghost!.rotation).toBe(0);
+  });
+
   it('nudges a locked ghost', () => {
     const m = machine();
     m.select('ramp', 0, 0, false);

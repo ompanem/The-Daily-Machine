@@ -20,7 +20,9 @@
       "Bash(node --input-type=module)",
       "Bash(echo \"lint-exit:$?\")",
       "Bash(git add *)",
-      "Bash(git commit -m ' *)"
+      "Bash(git commit -m ' *)",
+      "Bash(node -e \"const p=require\\('./package.json'\\);console.log\\('phaser:', \\(p.dependencies&&p.dependencies.phaser\\)||\\(p.devDependencies&&p.devDependencies.phaser\\)\\)\")",
+      "Bash(node -e \"console.log\\(require\\('phaser/package.json'\\).version\\)\")"
     ]
   }
 }

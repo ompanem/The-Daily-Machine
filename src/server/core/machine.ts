@@ -127,6 +127,20 @@ export async function nextPartId(postId: string, day: string): Promise<string> {
   return `${day}-${n}`;
 }
 
+/**
+ * Cheap freshness signal (one Redis read): today's placement count and the id of
+ * the last part placed today. Clients poll this and only pull full machine-state
+ * when `lastPartId` changes. The per-day seq counter equals the number of
+ * successful placements that day (nextPartId is called only after validation).
+ */
+export async function getBoardVersion(
+  postId: string,
+  day: string
+): Promise<{ partCount: number; lastPartId: string | null }> {
+  const n = await getInt(seqKey(postId, day));
+  return { partCount: n, lastPartId: n > 0 ? `${day}-${n}` : null };
+}
+
 export async function buildMachineState(
   postId: string,
   day: string,

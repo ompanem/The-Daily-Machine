@@ -86,10 +86,21 @@ export class PlacementMachine<T extends string> {
     this.state = 'locked';
   }
 
-  /** Rotate the ghost. Works in following AND locked; no-op for fixed parts. */
+  /** Rotate the ghost by a delta. Works in following AND locked; no-op for fixed parts. */
   rotate(delta: number): boolean {
     if (!this.ghost || !this.deps.isRotatable(this.ghost.type)) return false;
     this.ghost.rotation += delta;
+    return true;
+  }
+
+  /**
+   * Set the ghost's absolute rotation (radians). Used by the direct-manipulation
+   * rotation handle, which computes a target angle from the pointer. Works in
+   * following AND locked; no-op for fixed parts.
+   */
+  setRotation(rad: number): boolean {
+    if (!this.ghost || !this.deps.isRotatable(this.ghost.type)) return false;
+    this.ghost.rotation = rad;
     return true;
   }
 

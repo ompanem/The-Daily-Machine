@@ -169,3 +169,21 @@ export function validatePlacement(
 
   return { ok: true, cost };
 }
+
+/**
+ * The first existing part whose footprint overlaps this placement, or null.
+ * Used to attribute a concurrent-placement rejection to the player who took the
+ * spot ("that spot was just taken by u/X"). Kept separate from validatePlacement
+ * so that function's result shape and tests stay unchanged.
+ */
+export function findOverlappingPart(
+  req: PlacementRequest,
+  existing: PlacedPart[]
+): PlacedPart | null {
+  if (!isPlaceableType(req.type)) return null;
+  const points = placementPoints(req.type, req.x, req.y, req.x2, req.y2);
+  for (const other of existing) {
+    if (footprintsOverlap(req.type, points, other)) return other;
+  }
+  return null;
+}

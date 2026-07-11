@@ -87,6 +87,20 @@ export type MachineStateResponse = {
   yesterdayPath: PathPoint[];
 };
 
+/**
+ * Cheap freshness signal for polling. Clients fetch this (one Redis read) on a
+ * timer / tab focus and only pull the full machine-state when `lastPartId`
+ * changes — so detecting another player's placement costs almost nothing.
+ */
+export type MachineVersionResponse = {
+  type: 'machine-version';
+  day: string;
+  /** How many parts have been placed today. */
+  partCount: number;
+  /** Id of the most recent part today, or null if none yet. */
+  lastPartId: string | null;
+};
+
 /** Body for POST /api/place-part. `x2`/`y2` are the portal exit endpoint. */
 export type PlacePartRequest = {
   type: string;

@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DAILY_POINTS,
+  findOverlappingPart,
   placementCost,
   placementPoints,
   validatePlacement,
@@ -31,6 +32,19 @@ const emptyCtx: PlacementContext = {
   pointsSpent: 0,
   portalCountToday: 0,
 };
+
+describe('findOverlappingPart — concurrent-conflict attribution', () => {
+  it('returns the existing part (with its author) that a placement overlaps', () => {
+    const existing = [placed({ type: 'wall', x: 500, y: 500, authorUsername: 'bob' })];
+    const hit = findOverlappingPart({ type: 'ramp', x: 505, y: 505, rotation: 0 }, existing);
+    expect(hit?.authorUsername).toBe('bob');
+  });
+
+  it('returns null when the placement overlaps nothing', () => {
+    const existing = [placed({ type: 'wall', x: 100, y: 100 })];
+    expect(findOverlappingPart({ type: 'ramp', x: 900, y: 900, rotation: 0 }, existing)).toBeNull();
+  });
+});
 
 describe('placementCost — path-proximity multiplier', () => {
   const path: PathPoint[] = [{ x: 500, y: 500 }];

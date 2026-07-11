@@ -8,6 +8,7 @@ import type {
   PlacePartRequest,
   PlacePartResponse,
   MachineStateResponse,
+  MachineVersionResponse,
   DailyReportResponse,
 } from '../../shared/api';
 import { getReport } from '../core/dailyRun';
@@ -15,7 +16,7 @@ import { previousUtcDayKey } from '../../shared/day';
 import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { DEFAULT_SEED } from '../../shared/sim/constants';
-import { validatePlacement } from '../../shared/economy';
+import { findOverlappingPart, validatePlacement } from '../../shared/economy';
 import { isLaunchPart, isPlaceableType } from '../../shared/catalog';
 import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
@@ -24,6 +25,7 @@ import {
   clearBoard,
   commitPlacement,
   getAllParts,
+  getBoardVersion,
   getPointsSpent,
   getPortalCount,
   getYesterdayPath,
@@ -189,6 +191,17 @@ api.get('/machine-state', async (c) => {
   return c.json<MachineStateResponse>(state);
 });
 
+/** Cheap freshness signal for polling — see MachineVersionResponse. */
+api.get('/machine-version', async (c) => {
+  const { postId } = context;
+  if (!postId) {
+    return c.json<ErrorResponse>({ status: 'error', message: 'postId is required' }, 400);
+  }
+  const day = utcDayKey();
+  const version = await getBoardVersion(postId, day);
+  return c.json<MachineVersionResponse>({ type: 'machine-version', day, ...version });
+});
+
 /** Validate and record a single part placement for the current user/day. */
 api.post('/place-part', async (c) => {
   const { postId, userId } = context;
@@ -236,10 +249,14 @@ api.post('/place-part', async (c) => {
   });
 
   if (!result.ok) {
-    return c.json<PlacePartResponse>(
-      { type: 'place-part', status: 'rejected', reason: result.reason },
-      200
-    );
+    // Attribute a concurrent-overlap rejection to whoever took the spot, so the
+    // client can toast "that spot was just taken by u/X" instead of a vague msg.
+    let reason = result.reason;
+    if (reason === 'overlaps an existing part') {
+      const other = findOverlappingPart(body, existing);
+      if (other) reason = `that spot was just taken by u/${other.authorUsername}`;
+    }
+    return c.json<PlacePartResponse>({ type: 'place-part', status: 'rejected', reason }, 200);
   }
 
   const username = (await reddit.getCurrentUsername()) ?? 'anonymous';

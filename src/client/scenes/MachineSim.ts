@@ -18,6 +18,7 @@ import { placedToSimParts, placedToSimPart, type PlacedPart } from '../../shared
 import { validatePlacement, DAILY_POINTS } from '../../shared/economy';
 import type {
   MachineStateResponse,
+  MachineVersionResponse,
   PlacePartRequest,
   PlacePartResponse,
   DailyReportResponse,
@@ -33,9 +34,22 @@ const ACTION_H = 56;
 const TRAY_H = 96;
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
-const PANEL_HALF_H = 88; // half-height of the place panel
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
 const DRAG_THRESH = 12; // px before a card press commits to place (vertical) vs scroll (horizontal)
+
+// Direct-manipulation rotation (selection ring + one handle), all in SCREEN px.
+const RING_PAD = 12; // selection-ring outline padding around the part
+const HANDLE_STEM = 40; // gap from the part's top edge up to the handle
+const HANDLE_R = 13; // handle visual radius
+const HANDLE_HIT = 44; // handle hit-area size (min touch target; top-left origin)
+const ROT_SNAP = Math.PI / 12; // snap rotation to 15° increments …
+const ROT_SNAP_TOL = (4 * Math.PI) / 180; // … when within 4° of one
+
+// Floating ✓/✕ chips beside the selected part.
+const CHIP_R = 22; // chip half-size = the 44px touch target
+const CHIP_GAP = 14; // gap from the part edge to the chip cluster
+const CHIP_STACK = 26; // vertical offset of each chip from the part centre
+const CHIP_DELAY_MS = 150; // fade chips back this long after a drag/rotate ends
 const TRAY_EASE = 0.2; // tray content eases toward its scroll target each frame
 const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 
@@ -117,12 +131,21 @@ export class MachineSim extends Scene {
   private ghostView: PartView | null = null;
   /** The non-portal ghost eases toward this target each frame (position only). */
   private ghostTarget = { x: 0, y: 0 };
-  /** Rotation indicator (arrow on the ghost). */
-  private rotArrow!: Phaser.GameObjects.Container;
+
+  // Selection ring + rotation handle (screen space, positioned each frame over
+  // the ghost). The whole ring rotates with the part so the handle orbits the
+  // centre; dragging the handle drives machine.setRotation().
+  private selRing!: Phaser.GameObjects.Container;
+  private ringGfx!: Phaser.GameObjects.Graphics;
+  private handle!: Phaser.GameObjects.Container;
   private rotText!: Phaser.GameObjects.Text;
+  /** Offset between the part angle and the pointer angle when the handle grab began. */
+  private rotGrabOffset = 0;
+  /** Last 15° snap index landed on, so the tick pulse fires once per detent. */
+  private lastSnapIndex = NaN;
 
   // input routing / tray scrolling
-  private inputMode: 'none' | 'pendingCard' | 'placing' | 'trayScroll' = 'none';
+  private inputMode: 'none' | 'pendingCard' | 'placing' | 'trayScroll' | 'rotating' = 'none';
   private pendingCardType: PlaceablePartType | null = null;
   private dragStartX = 0;
   private dragStartY = 0;
@@ -130,7 +153,24 @@ export class MachineSim extends Scene {
   private trayLastPointerX = 0;
   private trayVel = 0;
   private trayTargetX = 0;
-  private panelVisible = false;
+
+  // Floating ✓/✕ chips near the selected part (replaces the docked panel).
+  private chipGroup!: Phaser.GameObjects.Container;
+  private confirmChip!: Phaser.GameObjects.Container;
+  private cancelChip!: Phaser.GameObjects.Container;
+  private chipsVisible = false;
+  /** Chips fade back in only after this scene-clock time (a ~150ms post-drag delay). */
+  private chipReadyAt = 0;
+  /** Last known ghost validity, so the ✓ chip pulses once on invalid→valid. */
+  private lastGhostValid = false;
+  /** A press on empty board with a valid ghost confirms on release (if not dragged). */
+  private pendingEmptyConfirm = false;
+
+  // Multiplayer freshness
+  /** true while our own place-part POST is in flight — pauses remote merges. */
+  private placementInFlight = false;
+  /** last board version id we've reconciled, to detect others' placements. */
+  private lastKnownPartId: string | null = null;
 
   // ui
   private toast!: Phaser.GameObjects.Text;
@@ -148,14 +188,17 @@ export class MachineSim extends Scene {
   private hitViz!: Phaser.GameObjects.Graphics;
   private hitVizText!: Phaser.GameObjects.Text;
   private hitVizOn = DEV_HITVIZ;
+
+  // Every makeButton container, for the DEV miss-logger. lastButtonFireAt is the
+  // performance.now() of the most recent button activation.
+  private buttons: Phaser.GameObjects.Container[] = [];
+  private lastButtonFireAt = -1;
   private optimisticSeq = 0;
   private pointsChipText!: Phaser.GameObjects.Text;
   private dayChipText!: Phaser.GameObjects.Text;
   private trayContent!: Phaser.GameObjects.Container;
   private cards: Phaser.GameObjects.Container[] = [];
-  private placePanel!: Phaser.GameObjects.Container;
   private costText!: Phaser.GameObjects.Text;
-  private confirmBtn!: Btn;
   private testBtn!: Btn;
   private officialBtn!: Btn;
 
@@ -189,9 +232,7 @@ export class MachineSim extends Scene {
     this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
     this.marbleBaseScale = this.marble.scaleY;
 
-    this.buildRotArrow();
-
-    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.rotArrow, this.marbleShadow, this.marble, this.fxLayer]);
+    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer]);
 
     for (let i = 0; i < 18; i++) {
       const t = this.add.image(0, 0, TEX.marble).setVisible(false);
@@ -204,8 +245,9 @@ export class MachineSim extends Scene {
     this.world.add([this.dust, this.confetti]);
 
     this.setupHud();
+    this.setupSelectionRing();
     this.setupTray();
-    this.setupPlacePanel();
+    this.setupChips();
     this.setupActionButtons();
     this.setupDevPanel();
 
@@ -233,10 +275,36 @@ export class MachineSim extends Scene {
     this.input.keyboard?.on('keydown-ESC', () => {
       if (this.machine.selected) this.cancelPlacement();
     });
+    // Arrow keys nudge the selected part for fine positioning (desktop). Touch
+    // relies on the forgiving body/handle grips instead.
+    const arrows: Array<[string, number, number]> = [
+      ['keydown-LEFT', -2, 0],
+      ['keydown-RIGHT', 2, 0],
+      ['keydown-UP', 0, -2],
+      ['keydown-DOWN', 0, 2],
+    ];
+    for (const [key, dx, dy] of arrows) {
+      this.input.keyboard?.on(key, () => {
+        if (this.machine.selected) this.nudge(dx, dy);
+      });
+    }
 
     void this.loadState();
     void this.loadDailyReport();
+
+    // Multiplayer freshness: poll the cheap version signal so other players'
+    // placements appear without a reload, plus an immediate check on tab focus.
+    this.time.addEvent({ delay: 25000, loop: true, callback: () => void this.pollVersion() });
+    this.onVisibility = () => {
+      if (!document.hidden) void this.pollVersion();
+    };
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      if (this.onVisibility) document.removeEventListener('visibilitychange', this.onVisibility);
+    });
   }
+
+  private onVisibility?: () => void;
 
   // ======================================================================
   // board
@@ -310,6 +378,79 @@ export class MachineSim extends Scene {
     this.redrawParts();
     this.refreshTray();
     this.updateHud();
+    // Seed the freshness cursor so polling only reacts to placements after this.
+    const v = await this.fetchVersion();
+    this.lastKnownPartId = v?.lastPartId ?? this.lastKnownPartId;
+  }
+
+  /** One cheap version read; null on failure. */
+  private async fetchVersion(): Promise<MachineVersionResponse | null> {
+    try {
+      const res = await this.timedFetch('/api/machine-version');
+      if (!res.ok) return null;
+      return (await res.json()) as MachineVersionResponse;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Cheap poll: if the board version changed (someone else placed), pull full
+   * state. Runs on a timer and on tab re-focus. Skipped during our own in-flight
+   * placement and during playback.
+   */
+  private async pollVersion(): Promise<void> {
+    if (this.placementInFlight || this.playing) return;
+    const v = await this.fetchVersion();
+    if (!v) return;
+    if (v.lastPartId !== this.lastKnownPartId) {
+      this.lastKnownPartId = v.lastPartId;
+      await this.refreshFromServer(true);
+    }
+  }
+
+  /**
+   * Pull authoritative machine-state and merge in any parts we don't have yet,
+   * animating each in. `dueToRemote` toasts who placed. Never disturbs the ghost
+   * or an in-flight optimistic placement.
+   */
+  private async refreshFromServer(dueToRemote: boolean): Promise<void> {
+    if (this.placementInFlight || this.playing) return;
+    let incoming: MachineStateResponse;
+    try {
+      const res = await this.timedFetch('/api/machine-state');
+      if (!res.ok) return;
+      incoming = (await res.json()) as MachineStateResponse;
+    } catch {
+      return;
+    }
+    const currentIds = new Set((this.state?.parts ?? []).map((p) => p.id));
+    const newParts = incoming.parts.filter((p) => !currentIds.has(p.id));
+    const incomingIds = new Set(incoming.parts.map((p) => p.id));
+    const removedAny = (this.state?.parts ?? []).some(
+      (p) => !incomingIds.has(p.id) && !p.id.startsWith('optimistic')
+    );
+
+    this.state = incoming;
+    if (removedAny) {
+      this.redrawParts(); // e.g. a mod cleared the board — rebuild wholesale
+    } else {
+      for (const p of newParts) {
+        this.addPartView(p);
+        this.landPart(p); // bounce it in
+      }
+    }
+    this.refreshTray();
+    this.updateHud();
+    // A newly-arrived part may now overlap our in-progress ghost — re-validate.
+    if (this.machine.selected) this.evaluateGhost();
+    if (dueToRemote && newParts.length > 0) {
+      const last = newParts[newParts.length - 1];
+      const who = last?.authorUsername ?? 'someone';
+      this.showToast(
+        newParts.length === 1 ? `new part placed by u/${who}` : `${newParts.length} new parts placed`
+      );
+    }
   }
 
   private redrawParts(): void {
@@ -355,7 +496,13 @@ export class MachineSim extends Scene {
     const remaining = this.state?.remainingPoints ?? DAILY_POINTS;
     const portals = this.state?.portalsPlacedToday ?? 0;
     this.pointsChipText.setText(`⚙ ${remaining}/${DAILY_POINTS} pts`);
-    this.dayChipText.setText(`${this.state?.day ?? 'preview'}  ·  ${portals}/1 portal`);
+    // Cheap presence: distinct authors among TODAY's parts ("N engineers today").
+    const day = this.state?.day;
+    const engineers = new Set(
+      (this.state?.parts ?? []).filter((p) => p.placedDay === day).map((p) => p.authorUserId)
+    ).size;
+    const eng = engineers === 1 ? '1 engineer' : `${engineers} engineers`;
+    this.dayChipText.setText(`👷 ${eng} today  ·  ${portals}/1 portal`);
   }
 
   private async loadDailyReport(): Promise<void> {
@@ -546,7 +693,8 @@ export class MachineSim extends Scene {
     );
     this.evaluateGhost();
     this.highlightSelectedCard(type);
-    this.syncPanel();
+    // A tap-select (not a drag) is at rest immediately; let the chips fade in.
+    if (!drag) this.chipReadyAt = this.time.now + 150;
   }
 
   private cancelPlacement(): void {
@@ -554,41 +702,149 @@ export class MachineSim extends Scene {
     this.ghostView?.destroy();
     this.ghostView = null;
     this.guide.clear();
-    this.rotArrow.setVisible(false);
+    this.selRing.setVisible(false);
     this.rotText.setVisible(false);
     this.inputMode = 'none';
     this.pendingCardType = null;
-    this.syncPanel();
+    this.pendingEmptyConfirm = false;
+    this.hideChips();
     this.highlightSelectedCard(null);
   }
 
-  /** Panel is shown only in the LOCKED state (hidden while dragging/idle). */
-  private syncPanel(): void {
-    this.showPlacePanel(this.machine.locked);
+  // --- selection ring + rotation handle -----------------------------------
+
+  /**
+   * The direct-manipulation control: a subtle outline around the selected part
+   * with ONE rotation handle on a stem above it (the PowerPoint/Canva pattern).
+   * Screen-space, so the handle stays a reliable 44px touch target at any zoom.
+   * The whole ring rotates with the part; the handle orbits the centre.
+   */
+  private setupSelectionRing(): void {
+    this.ringGfx = this.add.graphics();
+    const grip = this.add.circle(0, 0, HANDLE_R, COLORS.brassLight, 1).setStrokeStyle(2, COLORS.bgDeep);
+    this.handle = this.add.container(0, 0, [grip]);
+    this.handle.setSize(HANDLE_HIT, HANDLE_HIT);
+    // Top-left-origin hit area (see makeButton) so the full 44px grip is tappable.
+    this.handle.setInteractive(new Phaser.Geom.Rectangle(0, 0, HANDLE_HIT, HANDLE_HIT), Phaser.Geom.Rectangle.Contains);
+    this.handle.on('pointerdown', () => this.beginRotate());
+    this.selRing = this.add
+      .container(0, 0, [this.ringGfx, this.handle])
+      .setVisible(false)
+      .setDepth(DEPTH_PANEL - 1);
   }
 
-  // --- rotation indicator -------------------------------------------------
-
-  private buildRotArrow(): void {
-    const g = this.add.graphics();
-    // An arrow pointing along the part's +x (its rotation) in world units.
-    g.lineStyle(4, COLORS.chalk, 0.95).lineBetween(0, 0, 54, 0);
-    g.fillStyle(COLORS.chalk, 0.95).fillTriangle(54, -9, 54, 9, 70, 0);
-    this.rotArrow = this.add.container(0, 0, [g]).setVisible(false);
-  }
-
-  /** Show the arrow + degree readout for a rotatable ghost; hide otherwise. */
-  private updateRotationIndicator(): void {
+  /**
+   * Position/redraw the ring over the ghost each frame. Shown only for a settled
+   * (locked) single-centre part — hidden while the body is being dragged or idle.
+   * Non-rotatable parts get the ring without the handle. Degree readout appears
+   * only WHILE rotating.
+   */
+  private updateSelectionRing(): void {
     const g = this.machine.ghost;
-    const show = !!g && PART_CATALOG[g.type].rotatable;
-    this.rotArrow.setVisible(show);
-    if (g && show) {
-      this.rotArrow.setRotation(g.rotation);
-      const deg = Math.round((g.rotation * 180) / Math.PI);
-      this.rotText.setText(`${deg}°`).setVisible(true);
+    const show = !!g && this.machine.locked && g.type !== 'portal';
+    this.selRing.setVisible(show);
+    if (!g || !show) {
+      if (this.handle.input) this.handle.input.enabled = false;
+      if (this.inputMode !== 'rotating') this.rotText.setVisible(false);
+      return;
+    }
+    const e = PART_CATALOG[g.type];
+    const sx = this.cam.ox + g.x * this.cam.scale;
+    const sy = this.cam.oy + g.y * this.cam.scale;
+    const halfW = (e.width / 2) * this.cam.scale + RING_PAD;
+    const halfH = (e.height / 2) * this.cam.scale + RING_PAD;
+    const handleY = -(halfH + HANDLE_STEM + HANDLE_R);
+
+    this.selRing.setPosition(sx, sy).setRotation(g.rotation);
+    this.ringGfx.clear();
+    this.ringGfx.lineStyle(1.5, COLORS.chalk, 0.55).strokeRoundedRect(-halfW, -halfH, halfW * 2, halfH * 2, 6);
+    if (e.rotatable) {
+      this.ringGfx.lineStyle(2, COLORS.chalk, 0.55).lineBetween(0, -halfH, 0, handleY + HANDLE_R);
+    }
+    this.handle.setVisible(e.rotatable).setPosition(0, handleY);
+    if (this.handle.input) this.handle.input.enabled = e.rotatable;
+
+    if (this.inputMode === 'rotating') {
+      const deg = (((Math.round((g.rotation * 180) / Math.PI) % 360) + 360) % 360).toString();
+      this.rotText.setText(`${deg}°`).setVisible(true).setPosition(sx, sy + handleY - 20);
     } else {
       this.rotText.setVisible(false);
     }
+  }
+
+  // --- floating confirm/cancel chips --------------------------------------
+
+  /** The bottom of the usable board (above the action row + tray). */
+  private boardBottom(): number {
+    return this.scale.height - TRAY_H - ACTION_H;
+  }
+
+  /**
+   * Show the chips beside the part only when it's at rest; the instant a drag
+   * (body or rotation) begins they hide, and they fade back CHIP_DELAY_MS after
+   * release. Called every frame.
+   */
+  private updateChips(): void {
+    const g = this.machine.ghost;
+    const atRest = !!g && this.machine.locked && this.inputMode === 'none' && g.type !== 'portal';
+    if (!atRest || this.time.now < this.chipReadyAt) {
+      this.hideChips();
+      return;
+    }
+    this.positionChips();
+    if (!this.chipsVisible) {
+      this.chipsVisible = true;
+      this.chipGroup.setVisible(true);
+      this.setGroupInteractive(this.chipGroup, true);
+      this.tweens.killTweensOf(this.chipGroup);
+      this.tweens.add({ targets: this.chipGroup, alpha: 1, duration: 120 });
+    }
+  }
+
+  /** Instant hide (a drag just began, or nothing is selected). */
+  private hideChips(): void {
+    if (!this.chipsVisible && this.chipGroup.alpha === 0 && !this.chipGroup.visible) return;
+    this.chipsVisible = false;
+    this.setGroupInteractive(this.chipGroup, false);
+    this.tweens.killTweensOf(this.chipGroup);
+    this.chipGroup.setAlpha(0).setVisible(false);
+  }
+
+  /**
+   * Place the two chips on whichever side of the part has more free board space,
+   * clamped inside the board and biased away from the rotation handle.
+   */
+  private positionChips(): void {
+    const g = this.machine.ghost;
+    if (!g) return;
+    const e = PART_CATALOG[g.type];
+    const sx = this.cam.ox + g.x * this.cam.scale;
+    const sy = this.cam.oy + g.y * this.cam.scale;
+    const halfW = (e.width / 2) * this.cam.scale + RING_PAD;
+    const off = halfW + CHIP_GAP + CHIP_R; // centre→chip-centre distance
+    const left = CHIP_R + 4;
+    const right = this.scale.width - CHIP_R - 4;
+    const top = this.boardTop + CHIP_R + 4;
+    const bottom = this.boardBottom() - CHIP_R - 4;
+
+    // Prefer the side with more free space …
+    const freeR = right - (sx + off);
+    const freeL = sx - off - left;
+    let side = freeR >= freeL ? 1 : -1;
+    // … but bias away from the rotation handle if it juts out on that side.
+    if (e.rotatable) {
+      const halfH = (e.height / 2) * this.cam.scale + RING_PAD;
+      const handleDX = (halfH + HANDLE_STEM + HANDLE_R) * Math.sin(g.rotation); // + = handle right
+      if (Math.sign(handleDX) === side && Math.abs(handleDX) > halfW && (side === 1 ? freeL : freeR) > 0) {
+        side = -side;
+      }
+    }
+    const cx = Phaser.Math.Clamp(sx + side * off, left, right);
+    const cyTop = Phaser.Math.Clamp(sy - CHIP_STACK, top, bottom);
+    const cyBot = Phaser.Math.Clamp(sy + CHIP_STACK, top, bottom);
+    this.confirmChip.setPosition(cx, cyTop);
+    this.cancelChip.setPosition(cx, cyBot);
+    this.costText.setPosition(cx, cyTop - CHIP_R - 4);
   }
 
   /**
@@ -615,7 +871,7 @@ export class MachineSim extends Scene {
     this.ghostLayer.add(this.ghostView.root);
     this.ghostTarget = { x: g.x, y: g.y };
     this.ghostView.root.setPosition(g.x, g.y);
-    this.updateRotationIndicator();
+    this.updateSelectionRing();
   }
 
   /**
@@ -634,7 +890,7 @@ export class MachineSim extends Scene {
       this.ghostTarget = { x: g.x, y: g.y };
       this.ghostView.root.setRotation(g.rotation);
     }
-    this.updateRotationIndicator();
+    this.updateSelectionRing();
     this.evaluateGhost();
   }
 
@@ -660,9 +916,17 @@ export class MachineSim extends Scene {
     this.guide.fillCircle(x, fingerWy, 4);
   }
 
-  /** True when a screen point is on the board (above the place panel/tray). */
+  /** True when a screen point is on the board (above the action row + tray). */
   private inBoardZone(p: Phaser.Input.Pointer): boolean {
-    return p.y > this.boardTop && p.y < this.placePanelScreenTop();
+    return p.y > this.boardTop && p.y < this.boardBottom();
+  }
+
+  /** True when the pointer is over a visible, interactive chip. */
+  private pointerOverChips(p: Phaser.Input.Pointer): boolean {
+    if (!this.chipsVisible) return false;
+    return (
+      this.confirmChip.getBounds().contains(p.x, p.y) || this.cancelChip.getBounds().contains(p.x, p.y)
+    );
   }
 
   private rotateGhost(delta = Math.PI / 12): void {
@@ -720,12 +984,27 @@ export class MachineSim extends Scene {
       const surcharge = result.cost > PART_CATALOG[g.type].cost ? '  (1.5× path)' : '';
       this.costText.setText(`cost ${result.cost}${surcharge}`).setColor(CSS.green);
       this.ghostView?.root.setAlpha(0.75);
-      this.setBtnEnabled(this.confirmBtn, true);
+      this.setChipEnabled(this.confirmChip, true);
+      if (!this.lastGhostValid) this.pulseChip(this.confirmChip); // pulse once on invalid→valid
     } else {
       this.costText.setText(result.reason).setColor(CSS.red);
       this.ghostView?.root.setAlpha(0.4);
-      this.setBtnEnabled(this.confirmBtn, false);
+      this.setChipEnabled(this.confirmChip, false);
     }
+    this.lastGhostValid = result.ok;
+  }
+
+  /** Dim + disable (or restore) a chip. Interactivity is also gated by the group. */
+  private setChipEnabled(chip: Phaser.GameObjects.Container, enabled: boolean): void {
+    chip.setData('enabled', enabled);
+    chip.setAlpha(enabled ? 1 : 0.4);
+  }
+
+  /** One-shot scale pulse — used when the ghost becomes valid. */
+  private pulseChip(chip: Phaser.GameObjects.Container): void {
+    this.tweens.killTweensOf(chip);
+    chip.setScale(1);
+    this.tweens.add({ targets: chip, scale: 1.3, duration: 110, yoyo: true, ease: 'Quad.out' });
   }
 
   /**
@@ -735,7 +1014,7 @@ export class MachineSim extends Scene {
    */
   private async confirmPlacement(): Promise<void> {
     const g = this.machine.ghost;
-    if (!g || !this.state || this.confirmBtn.container.getData('enabled') === false) return;
+    if (!g || !this.state || this.confirmChip.getData('enabled') === false) return;
     const req = this.ghostReq();
 
     // Local validation gives us the cost for the optimistic debit.
@@ -749,6 +1028,10 @@ export class MachineSim extends Scene {
       this.showToast(`can't place: ${check.reason}`);
       return;
     }
+
+    // Pause remote merges for the whole optimistic→reconcile window (set before
+    // the local apply so a poll can't briefly drop the optimistic part).
+    this.placementInFlight = true;
 
     // Apply locally, immediately.
     const optimistic: PlacedPart = {
@@ -789,14 +1072,19 @@ export class MachineSim extends Scene {
         // Authoritative state; the optimistic view already matches its position,
         // so just adopt the numbers (no redraw = no flash).
         this.state = data.state;
+        this.lastKnownPartId = data.placed.id; // our own placement isn't "remote"
         this.refreshTray();
         this.updateHud();
       } else {
-        this.rollbackPlacement(prevState, `rejected: ${data.reason}`);
+        // e.g. "that spot was just taken by u/X" — show it verbatim, not "rejected:".
+        this.rollbackPlacement(prevState, data.reason);
+        this.time.delayedCall(0, () => void this.refreshFromServer(false)); // pull the winner's part in
       }
     } catch (err) {
       console.error('place-part failed:', err);
       this.rollbackPlacement(prevState, 'placement failed — rolled back');
+    } finally {
+      this.placementInFlight = false;
     }
   }
 
@@ -970,14 +1258,6 @@ export class MachineSim extends Scene {
     if (g.type !== 'portal') {
       root.x = Phaser.Math.Linear(root.x, this.ghostTarget.x, GHOST_LERP);
       root.y = Phaser.Math.Linear(root.y, this.ghostTarget.y, GHOST_LERP);
-      // Keep the rotation arrow pinned to the eased ghost position.
-      if (this.rotArrow.visible) this.rotArrow.setPosition(root.x, root.y);
-    }
-    // Float the degree readout above the ghost, in readable screen space.
-    if (this.rotText.visible) {
-      const gx = g.type === 'portal' ? g.x : root.x;
-      const gy = g.type === 'portal' ? g.y : root.y;
-      this.rotText.setPosition(this.cam.ox + gx * this.cam.scale, this.cam.oy + gy * this.cam.scale - 30);
     }
   }
 
@@ -985,6 +1265,8 @@ export class MachineSim extends Scene {
     this.updateCamera();
     this.updateTrayScroll();
     this.updateGhostLerp();
+    this.updateSelectionRing();
+    this.updateChips();
     this.updateBanner();
     this.checkTweenLeak();
     if (this.hitVizOn) this.drawHitViz();
@@ -1186,7 +1468,7 @@ export class MachineSim extends Scene {
     // Top-left origin hit area (see makeButton): Phaser adds displayOrigin, so a
     // centered rect would leave only a quadrant of the 🛠 toggle tappable.
     this.devToggle.setInteractive(new Phaser.Geom.Rectangle(0, 0, 44, 44), Phaser.Geom.Rectangle.Contains);
-    this.devToggle.on('pointerup', () => this.toggleDevPanel());
+    this.devToggle.on('pointerdown', () => this.toggleDevPanel()); // fire on down (slop-immune)
 
     const reset = this.makeButton('Reset points', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-points'));
     const clear = this.makeButton('Clear board', 132, 40, COLORS.red, () => void this.runDevAction('clear-board'));
@@ -1225,69 +1507,50 @@ export class MachineSim extends Scene {
     }
   }
 
-  private setupPlacePanel(): void {
-    // Panel is 360x176 (half-height PANEL_HALF_H). All controls are >= 44px.
-    const panelBg = this.add.graphics();
-    panelBg.fillStyle(COLORS.panel, 0.97).fillRoundedRect(-180, -PANEL_HALF_H, 360, PANEL_HALF_H * 2, 14);
-    panelBg.lineStyle(1, COLORS.steelDark, 1).strokeRoundedRect(-180, -PANEL_HALF_H, 360, PANEL_HALF_H * 2, 14);
-    this.costText = this.add.text(0, -64, '', { fontFamily: 'monospace', fontSize: '14px', color: CSS.green }).setOrigin(0.5);
-
-    // Nudge / rotate row (five 44x44 controls, centered).
-    const rotate = this.makeButton('⟳', 44, 44, COLORS.steelDark, () => this.rotateGhost());
-    const up = this.makeButton('▲', 44, 44, COLORS.steelDark, () => this.nudge(0, -4));
-    const down = this.makeButton('▼', 44, 44, COLORS.steelDark, () => this.nudge(0, 4));
-    const left = this.makeButton('◀', 44, 44, COLORS.steelDark, () => this.nudge(-4, 0));
-    const right = this.makeButton('▶', 44, 44, COLORS.steelDark, () => this.nudge(4, 0));
-    const cancel = this.makeButton('✕ Cancel', 150, 44, COLORS.red, () => this.cancelPlacement());
-    this.confirmBtn = this.makeButton('✓ Confirm', 150, 44, COLORS.green, () => void this.confirmPlacement());
-
-    left.container.setPosition(-100, -14);
-    up.container.setPosition(-50, -14);
-    down.container.setPosition(0, -14);
-    right.container.setPosition(50, -14);
-    rotate.container.setPosition(100, -14);
-    cancel.container.setPosition(-90, 50);
-    this.confirmBtn.container.setPosition(90, 50);
-
-    this.placePanel = this.add.container(0, 0, [
-      panelBg,
-      this.costText,
-      left.container,
-      up.container,
-      down.container,
-      right.container,
-      rotate.container,
-      cancel.container,
-      this.confirmBtn.container,
-    ]);
-    this.placePanel.setVisible(false).setDepth(DEPTH_PANEL);
-    this.setGroupInteractive(this.placePanel, false); // hidden at start — no phantom hit areas
+  /**
+   * Two floating chips (✓ confirm, ✕ cancel) that appear beside the selected
+   * part at rest and follow it. Grouped so setGroupInteractive can gate them and
+   * the DEV miss-logger covers them (each chip registers like a button). A small
+   * cost/validity readout floats with them.
+   */
+  private setupChips(): void {
+    this.confirmChip = this.makeChip('✓', COLORS.green, 'confirm', () => void this.confirmPlacement());
+    this.cancelChip = this.makeChip('✕', COLORS.red, 'cancel', () => this.cancelPlacement());
+    this.costText = this.add
+      .text(0, 0, '', { fontFamily: 'monospace', fontSize: '11px', color: CSS.green, backgroundColor: '#0d1b2acc', padding: { x: 5, y: 2 }, align: 'center' })
+      .setOrigin(0.5, 1);
+    this.chipGroup = this.add
+      .container(0, 0, [this.confirmChip, this.cancelChip, this.costText])
+      .setDepth(DEPTH_PANEL)
+      .setVisible(false)
+      .setAlpha(0);
+    this.setGroupInteractive(this.chipGroup, false); // hidden at start — no phantom hit areas
   }
 
-  private showPlacePanel(show: boolean): void {
-    if (show === this.panelVisible) return; // idempotent — don't re-tween
-    this.panelVisible = show;
-    // Enable on show; disable immediately on hide so the sliding-away panel
-    // stops intercepting taps before it finishes animating off.
-    this.setGroupInteractive(this.placePanel, show);
-    this.tweens.killTweensOf(this.placePanel);
-    if (show) {
-      this.placePanel.setVisible(true);
-      this.placePanel.y = this.placePanelHiddenY();
-      this.tweens.add({ targets: this.placePanel, y: this.placePanelY, duration: 220, ease: 'Back.out' });
-    } else {
-      this.tweens.add({
-        targets: this.placePanel,
-        y: this.placePanelHiddenY(),
-        duration: 180,
-        onComplete: () => {
-          if (!this.panelVisible) this.placePanel.setVisible(false);
-        },
-      });
-    }
+  /**
+   * A 44px circular action chip. Fires on pointerDOWN (slop-immune, like every
+   * button) with a top-left-origin hit area, registers in `buttons` so the DEV
+   * miss-logger covers it, and stamps lastButtonFireAt.
+   */
+  private makeChip(icon: string, fill: number, label: string, onClick: () => void): Phaser.GameObjects.Container {
+    const bg = this.add.circle(0, 0, 20, fill, 1).setStrokeStyle(2, COLORS.bgDeep);
+    const txt = this.add.text(0, 0, icon, { fontFamily: 'Arial Black', fontSize: '20px', color: '#ffffff' }).setOrigin(0.5);
+    const c = this.add.container(0, 0, [bg, txt]);
+    c.setSize(HANDLE_HIT, HANDLE_HIT);
+    c.setData('enabled', true);
+    c.setData('label', `chip:${label}`);
+    c.setInteractive(new Phaser.Geom.Rectangle(0, 0, HANDLE_HIT, HANDLE_HIT), Phaser.Geom.Rectangle.Contains);
+    c.on('pointerdown', () => {
+      if (c.getData('enabled') === false) return;
+      this.lastButtonFireAt = performance.now();
+      c.setScale(0.9);
+      onClick();
+    });
+    c.on('pointerup', () => c.setScale(1));
+    c.on('pointerout', () => c.setScale(1));
+    this.buttons.push(c);
+    return c;
   }
-
-  private placePanelY = 0;
 
   // ---- button factory with bevel + press state --------------------------
 
@@ -1309,24 +1572,54 @@ export class MachineSim extends Scene {
     // makes the hit region coincide exactly with the centered visual (proven in
     // the tray/button-bounds math). This matches Phaser's own default hitArea.
     container.setInteractive(new Phaser.Geom.Rectangle(0, 0, w, h), Phaser.Geom.Rectangle.Contains);
+    container.setData('label', label);
     const press = (on: boolean): void => {
       if (container.getData('enabled') === false) return;
       container.setScale(on ? 0.95 : 1);
       darken.setAlpha(on ? 1 : 0);
     };
-    container.on('pointerdown', () => press(true));
-    container.on('pointerout', () => press(false));
-    container.on('pointerup', () => {
-      press(false);
+    // Fire on pointerDOWN, not up: a button must be immune to finger/mouse slop
+    // between down and up (a small move must never be reclassified as a drag and
+    // discard the tap). Board/tray drag-start keeps its own DRAG_THRESH; buttons
+    // have none. pointerup/out only clear the pressed visual.
+    container.on('pointerdown', () => {
+      press(true);
       if (container.getData('enabled') === false) return;
+      this.lastButtonFireAt = performance.now(); // for the DEV miss-logger
       onClick();
     });
+    container.on('pointerup', () => press(false));
+    container.on('pointerout', () => press(false));
+    this.buttons.push(container);
     return { container, bg, darken };
   }
 
-  private setBtnEnabled(btn: Btn, enabled: boolean): void {
-    btn.container.setData('enabled', enabled);
-    btn.container.setAlpha(enabled ? 1 : 0.4);
+  /**
+   * DEV: if a pointerdown lands inside a visible, enabled button's visual bounds
+   * but no button handler fires within 200ms, warn — so any future hit-area or
+   * routing regression self-diagnoses instead of silently eating taps. Called at
+   * the very top of onPointerDown (before its early returns).
+   */
+  private logButtonMissIfAny(p: Phaser.Input.Pointer): void {
+    if (!DEV_PERF) return;
+    const downX = p.x;
+    const downY = p.y;
+    for (const c of this.buttons) {
+      if (c.getData('enabled') === false || !c.visible || c.parentContainer?.visible === false) continue;
+      const b = c.getBounds();
+      if (!b.contains(downX, downY)) continue;
+      const label = c.getData('label') as string;
+      const downAt = performance.now();
+      this.time.delayedCall(200, () => {
+        if (this.lastButtonFireAt >= downAt - 5) return; // a button fired for this press
+        const ap = this.input.activePointer;
+        const dd = Math.hypot(ap.x - downX, ap.y - downY);
+        console.warn(
+          `[MachineSim] BUTTON MISS: "${label}" pressed at (${downX.toFixed(0)},${downY.toFixed(0)}) but no handler fired within 200ms (pointer moved ${dd.toFixed(1)}px).`
+        );
+      });
+      return; // topmost matching button only
+    }
   }
 
   /**
@@ -1355,14 +1648,23 @@ export class MachineSim extends Scene {
   private onPointerDown(p: Phaser.Input.Pointer): void {
     // DEV: measure browser-event → handler latency (reveals input starvation).
     if (DEV_PERF && p.event) this.lastInputLatency = performance.now() - p.event.timeStamp;
+    this.logButtonMissIfAny(p);
 
-    // SELECTED: pressing on/near the locked ghost grabs it to drag again.
+    // SELECTED: the handle and chips have their own handlers; a press on/near the
+    // body grabs it to move; a press on empty board (valid ghost) confirms on up.
     if (this.machine.selected) {
-      if (this.machine.locked && this.inBoardZone(p) && this.pointerNearGhost(p)) {
-        this.machine.grab();
-        this.inputMode = 'placing';
-        this.syncPanel(); // hide panel while dragging
-        this.dragGhostTo(p);
+      if (this.pointerOverHandle(p) || this.pointerOverChips(p)) return; // their handlers fire
+      if (this.machine.locked && this.inBoardZone(p)) {
+        if (this.pointerNearGhost(p)) {
+          this.machine.grab(); // hides chips (inputMode leaves 'none')
+          this.inputMode = 'placing';
+          this.dragGhostTo(p);
+        } else if (this.confirmChip.getData('enabled') !== false) {
+          // Tap empty board with a valid ghost → confirm on release (if not dragged).
+          this.pendingEmptyConfirm = true;
+          this.dragStartX = p.x;
+          this.dragStartY = p.y;
+        }
       }
       return;
     }
@@ -1386,6 +1688,14 @@ export class MachineSim extends Scene {
   }
 
   private onPointerMove(p: Phaser.Input.Pointer): void {
+    // A move past the tap slop cancels the "tap empty board to confirm" gesture.
+    if (this.pendingEmptyConfirm && Math.hypot(p.x - this.dragStartX, p.y - this.dragStartY) > DRAG_THRESH) {
+      this.pendingEmptyConfirm = false;
+    }
+    if (this.inputMode === 'rotating') {
+      this.rotateHandleTo(p);
+      return;
+    }
     if (this.inputMode === 'placing') {
       this.dragGhostTo(p);
       return;
@@ -1410,12 +1720,27 @@ export class MachineSim extends Scene {
   }
 
   private onPointerUp(_p: Phaser.Input.Pointer): void {
+    // Tap on empty board with a valid ghost confirms (if the finger didn't drag).
+    if (this.pendingEmptyConfirm) {
+      this.pendingEmptyConfirm = false;
+      if (this.machine.selected && this.confirmChip.getData('enabled') !== false) {
+        void this.confirmPlacement();
+      }
+      return;
+    }
+    if (this.inputMode === 'rotating') {
+      // Rotation ends; chips fade back after a short delay.
+      this.inputMode = 'none';
+      this.rotText.setVisible(false);
+      this.chipReadyAt = this.time.now + CHIP_DELAY_MS;
+      return;
+    }
     if (this.inputMode === 'placing') {
-      // Release sets the ghost down (locked). Does NOT commit — Confirm does.
+      // Release sets the ghost down (locked). Does NOT commit — chip/tap confirms.
       this.machine.release();
       this.guide.clear();
       this.syncGhost();
-      this.syncPanel(); // show panel
+      this.chipReadyAt = this.time.now + CHIP_DELAY_MS; // chips fade back ~150ms after release
       if (this.machine.ghost?.type === 'portal' && !this.machine.isPortalComplete()) {
         this.showToast('grab again to drag the EXIT, then Confirm');
       }
@@ -1469,6 +1794,66 @@ export class MachineSim extends Scene {
     return this.dist2(wx, wy, ax, ay) <= r * r;
   }
 
+  /** True when the pointer is over the (visible, enabled) rotation handle. */
+  private pointerOverHandle(p: Phaser.Input.Pointer): boolean {
+    if (!this.selRing.visible || !this.handle.visible || this.handle.input?.enabled === false) return false;
+    return this.handle.getBounds().contains(p.x, p.y);
+  }
+
+  /** Handle pressed → start rotating; record the grab offset so it doesn't jump. */
+  private beginRotate(): void {
+    const g = this.machine.ghost;
+    if (!g || !PART_CATALOG[g.type].rotatable) return;
+    this.inputMode = 'rotating';
+    const p = this.input.activePointer;
+    const cx = this.cam.ox + g.x * this.cam.scale;
+    const cy = this.cam.oy + g.y * this.cam.scale;
+    // The handle sits along local -Y (base angle -π/2 from +X), so the part angle
+    // that puts the handle under the pointer is (pointerAngle + π/2).
+    const pointerAng = Math.atan2(p.y - cy, p.x - cx);
+    this.rotGrabOffset = g.rotation - (pointerAng + Math.PI / 2);
+    this.lastSnapIndex = NaN;
+  }
+
+  /**
+   * Rotate the part so the handle follows the pointer angle around the centre.
+   * Snaps to 15° when within 4° (with a one-shot tick pulse), free otherwise.
+   */
+  private rotateHandleTo(p: Phaser.Input.Pointer): void {
+    const g = this.machine.ghost;
+    if (!g) return;
+    const cx = this.cam.ox + g.x * this.cam.scale;
+    const cy = this.cam.oy + g.y * this.cam.scale;
+    const pointerAng = Math.atan2(p.y - cy, p.x - cx);
+    let target = pointerAng + Math.PI / 2 + this.rotGrabOffset;
+    const idx = Math.round(target / ROT_SNAP);
+    const detent = idx * ROT_SNAP;
+    if (Math.abs(this.angDelta(target, detent)) <= ROT_SNAP_TOL) {
+      target = detent;
+      if (idx !== this.lastSnapIndex) {
+        this.pulseHandle();
+        this.lastSnapIndex = idx;
+      }
+    } else {
+      this.lastSnapIndex = NaN;
+    }
+    this.machine.setRotation(target);
+    this.syncGhost();
+    this.assertRotationApplied();
+  }
+
+  /** Brief scale pulse on the handle — the "tick" felt when snapping to a detent. */
+  private pulseHandle(): void {
+    this.tweens.killTweensOf(this.handle);
+    this.handle.setScale(1);
+    this.tweens.add({ targets: this.handle, scale: 1.35, duration: 70, yoyo: true, ease: 'Quad.out' });
+  }
+
+  /** Shortest signed angular difference a-b, in (-π, π]. */
+  private angDelta(a: number, b: number): number {
+    return Math.atan2(Math.sin(a - b), Math.cos(a - b));
+  }
+
   /** The affordable card type under a tray-band pointer, or null. */
   private cardTypeAt(p: Phaser.Input.Pointer): PlaceablePartType | null {
     if (p.y < this.scale.height - TRAY_H) return null;
@@ -1481,11 +1866,6 @@ export class MachineSim extends Scene {
       }
     }
     return null;
-  }
-
-  /** Board region excludes the place panel only while it's actually shown. */
-  private placePanelScreenTop(): number {
-    return this.panelVisible ? this.placePanelY - PANEL_HALF_H : this.scale.height;
   }
 
   /**
@@ -1544,15 +1924,7 @@ export class MachineSim extends Scene {
     });
     this.trayContent.x = this.clampTray(this.trayContent.x);
     this.trayTargetX = this.trayContent.x;
-
-    // Place panel sits just above the action row so the board stays usable and
-    // TEST/OFFICIAL remain tappable during placement.
-    this.placePanelY = height - TRAY_H - ACTION_H - PANEL_HALF_H - 8;
-    this.placePanel.setPosition(width / 2, this.placePanel.visible ? this.placePanelY : this.placePanelHiddenY());
-  }
-
-  private placePanelHiddenY(): number {
-    return this.scale.height + PANEL_HALF_H + 20;
+    // The floating ✓/✕ chips are positioned per-frame beside the part (updateChips).
   }
 }
 
