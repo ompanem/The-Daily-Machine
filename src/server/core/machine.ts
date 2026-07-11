@@ -116,3 +116,21 @@ export async function buildMachineState(
     yesterdayPath,
   };
 }
+
+// --- DEV TOOLS (remove before submission) --------------------------------
+// Convenience resets so placement can be tested repeatedly without waiting for
+// the daily rollover. Not part of the real game economy.
+
+/** Reset one user's daily budget (points spent + portal count) for the day. */
+export async function resetUserBudget(
+  postId: string,
+  day: string,
+  userId: string
+): Promise<void> {
+  await redis.del(pointsKey(postId, day, userId), portalKey(postId, day, userId));
+}
+
+/** Wipe every part placed on the board for the day (and reset the id counter). */
+export async function clearBoard(postId: string, day: string): Promise<void> {
+  await redis.del(partsKey(postId, day), seqKey(postId, day));
+}

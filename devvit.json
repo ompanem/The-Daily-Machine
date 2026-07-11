@@ -32,6 +32,20 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/example-form"
+      },
+      {
+        "label": "Reset my points (dev)",
+        "description": "Dev tool — reset your daily placement budget (remove before submission)",
+        "location": "post",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/reset-points"
+      },
+      {
+        "label": "Clear board (dev)",
+        "description": "Dev tool — wipe today's placed parts (remove before submission)",
+        "location": "post",
+        "forUserType": "moderator",
+        "endpoint": "/internal/menu/clear-board"
       }
     ]
   },

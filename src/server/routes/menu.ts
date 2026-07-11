@@ -2,6 +2,8 @@ import { Hono } from 'hono';
 import type { UiResponse } from '@devvit/web/shared';
 import { context } from '@devvit/web/server';
 import { createPost } from '../core/post';
+import { utcDayKey } from '../../shared/day';
+import { clearBoard, resetUserBudget } from '../core/machine';
 
 export const menu = new Hono();
 
@@ -23,5 +25,37 @@ menu.post('/post-create', async (c) => {
       },
       400
     );
+  }
+});
+
+// --- DEV TOOLS (remove before submission) --------------------------------
+// Post-level moderator menu items for testing placement repeatedly. There is
+// no dev-flag mechanism in this template, so they are just clearly labelled.
+
+menu.post('/reset-points', async (c) => {
+  const { postId, userId } = context;
+  if (!postId || !userId) {
+    return c.json<UiResponse>({ showToast: 'Dev: no post/user context' }, 400);
+  }
+  try {
+    await resetUserBudget(postId, utcDayKey(), userId);
+    return c.json<UiResponse>({ showToast: 'Dev: your points & portal reset for today' }, 200);
+  } catch (error) {
+    console.error(`Dev reset-points failed: ${error}`);
+    return c.json<UiResponse>({ showToast: 'Dev: reset failed' }, 400);
+  }
+});
+
+menu.post('/clear-board', async (c) => {
+  const { postId } = context;
+  if (!postId) {
+    return c.json<UiResponse>({ showToast: 'Dev: no post context' }, 400);
+  }
+  try {
+    await clearBoard(postId, utcDayKey());
+    return c.json<UiResponse>({ showToast: "Dev: today's board cleared" }, 200);
+  } catch (error) {
+    console.error(`Dev clear-board failed: ${error}`);
+    return c.json<UiResponse>({ showToast: 'Dev: clear failed' }, 400);
   }
 });
