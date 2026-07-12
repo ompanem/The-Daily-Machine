@@ -120,6 +120,10 @@ export class MachineSim extends Scene {
   private marble!: Phaser.GameObjects.Image;
   private marbleShadow!: Phaser.GameObjects.Ellipse;
   private marbleBaseScale = 1;
+  /** Gentle idle bob at the spawn chute; killed while a run plays. */
+  private marbleBob: Phaser.Tweens.Tween | null = null;
+  /** Pending post-run "return to spawn" timer, so a new run can cancel it. */
+  private runResetTimer: Phaser.Time.TimerEvent | undefined = undefined;
   private goalGlow!: Phaser.GameObjects.Image;
   private guide!: Phaser.GameObjects.Graphics;
 
@@ -328,6 +332,8 @@ export class MachineSim extends Scene {
         if (this.machine.selected) this.nudge(dx, dy);
       });
     }
+
+    this.startMarbleBob(); // idle marble gently bobs at the chute — "ready to run"
 
     void this.loadState();
     void this.loadDailyReport();
@@ -1353,6 +1359,13 @@ export class MachineSim extends Scene {
   private startPlayback(keyframes: Keyframe[], outcome: SimOutcome): void {
     if (keyframes.length === 0) return;
     if (this.machine.selected) this.cancelPlacement();
+    // Cancel any pending post-run reset + the idle bob, and restore the marble.
+    this.runResetTimer?.remove();
+    this.runResetTimer = undefined;
+    this.stopMarbleBob();
+    this.tweens.killTweensOf(this.marble);
+    this.marble.setAlpha(1).setScale(this.marbleBaseScale);
+    this.marbleShadow.setAlpha(0.35);
     this.keyframes = keyframes;
     this.frame = 0;
     this.accumulator = 0;
@@ -1373,6 +1386,53 @@ export class MachineSim extends Scene {
     if (!kf) return;
     if (this.playOutcome === 'goal') this.celebrateGoal(kf.x, kf.y);
     else this.triggerFailure(kf.x, kf.y);
+    // Let the result land, then return the marble to the chute so the board
+    // always looks "ready to run" when idle (a marble lying on the floor reads
+    // as broken). Applies to every outcome: goal, floored, stuck.
+    this.runResetTimer = this.time.delayedCall(1500, () => this.returnMarbleToSpawn());
+  }
+
+  /** Fade the marble from wherever the run ended back to the spawn chute, idle. */
+  private returnMarbleToSpawn(): void {
+    if (this.playing) return; // a new run started during the wait — leave it be
+    this.tweens.killTweensOf(this.marble);
+    this.tweens.killTweensOf(this.marbleShadow);
+    this.tweens.add({ targets: this.marbleShadow, alpha: 0, duration: 240 });
+    this.tweens.add({
+      targets: this.marble,
+      alpha: 0,
+      duration: 240,
+      onComplete: () => {
+        this.marble.setPosition(SPAWN.x, SPAWN.y).setScale(this.marbleBaseScale);
+        this.marbleShadow.setPosition(SPAWN.x, SPAWN.y + MARBLE_RADIUS + 2);
+        this.tweens.add({ targets: this.marbleShadow, alpha: 0.35, duration: 260 });
+        this.tweens.add({
+          targets: this.marble,
+          alpha: 1,
+          duration: 260,
+          onComplete: () => this.startMarbleBob(),
+        });
+      },
+    });
+  }
+
+  /** Gentle hover at the chute so the idle board reads as ready to run. */
+  private startMarbleBob(): void {
+    if (this.playing || this.marbleBob) return;
+    this.marble.setPosition(SPAWN.x, SPAWN.y);
+    this.marbleBob = this.tweens.add({
+      targets: this.marble,
+      y: SPAWN.y - 6,
+      duration: 1100,
+      yoyo: true,
+      repeat: -1,
+      ease: 'Sine.inOut',
+    });
+  }
+
+  private stopMarbleBob(): void {
+    this.marbleBob?.remove();
+    this.marbleBob = null;
   }
 
   private spawnTrail(): void {
