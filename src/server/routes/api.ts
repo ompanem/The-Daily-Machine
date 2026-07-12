@@ -311,7 +311,7 @@ api.post('/dev/reset-placement', async (c) => {
 });
 
 api.post('/dev/clear-board', async (c) => {
-  const { postId } = context;
+  const { postId, userId } = context;
   if (!postId) {
     return c.json<ErrorResponse>({ status: 'error', message: 'no post context' }, 400);
   }
@@ -319,5 +319,8 @@ api.post('/dev/clear-board', async (c) => {
     return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
   }
   await clearBoard(postId);
+  // Dev iteration: a fresh board should be immediately buildable, so also clear
+  // the caller's one-per-day placement flag (otherwise they'd be locked out).
+  if (userId) await resetUserPlacement(postId, utcDayKey(), userId);
   return c.json({ status: 'ok', message: 'board cleared' });
 });

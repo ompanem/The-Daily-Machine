@@ -416,9 +416,14 @@ export class MachineSim extends Scene {
     this.redrawParts();
     this.refreshTray();
     this.updateHud();
-    // Seed the freshness cursor so polling only reacts to placements after this.
+    // Reset the freshness cursor to the board's TRUE current version so polling
+    // only reacts to placements after this load. Must adopt `null` when the board
+    // is empty (e.g. right after Clear board) — using `?? lastKnownPartId` would
+    // keep a stale pre-clear cursor, so the next poll sees a "change" and
+    // re-merges the cleared parts back in. Keep the old cursor only if the version
+    // fetch itself failed.
     const v = await this.fetchVersion();
-    this.lastKnownPartId = v?.lastPartId ?? this.lastKnownPartId;
+    if (v) this.lastKnownPartId = v.lastPartId;
   }
 
   /** One cheap version read; null on failure. */
@@ -522,8 +527,10 @@ export class MachineSim extends Scene {
       if ('width' in part && 'height' in part) {
         view.root.setScale(part.width / e.width, part.height / e.height);
       }
-      view.root.setAlpha(0.92);
-      view.cone?.setAlpha(0.3);
+      // Dimmer than player parts so fixed level scaffolding reads as terrain
+      // (and, after Clear board, is obviously NOT a leftover placed part).
+      view.root.setAlpha(0.6);
+      view.cone?.setAlpha(0.25);
       this.seedLayer.add(view.root);
       this.seedViews.push(view);
     }

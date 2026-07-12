@@ -111,11 +111,21 @@ describe('clearBoard wipes the whole post (multi-day)', () => {
     expect(await h.redis.get(officialRunKey(POST))).toBeUndefined();
   });
 
-  it('does NOT touch per-user placement flags', async () => {
+  it('does NOT touch per-user placement flags (that is the reset tool)', async () => {
     await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
     expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
     await clearBoard(POST);
     expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
+  });
+
+  it('the dev clear flow (clear + reset caller) leaves an empty, buildable board', async () => {
+    // /api/dev/clear-board composes these so a moderator can iterate: parts gone
+    // AND the caller can place again (their daily flag reset).
+    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
+    await clearBoard(POST);
+    await resetUserPlacement(POST, '2026-07-08', 'u1');
+    expect(await getAllParts(POST)).toEqual([]);
+    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(false);
   });
 });
 

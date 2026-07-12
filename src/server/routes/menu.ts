@@ -48,12 +48,14 @@ menu.post('/reset-placement', async (c) => {
 });
 
 menu.post('/clear-board', async (c) => {
-  const { postId } = context;
+  const { postId, userId } = context;
   if (!postId) {
     return c.json<UiResponse>({ showToast: 'Dev: no post context' }, 400);
   }
   try {
     await clearBoard(postId);
+    // Fresh board should be buildable again — also clear the caller's daily flag.
+    if (userId) await resetUserPlacement(postId, utcDayKey(), userId);
     return c.json<UiResponse>({ showToast: 'Dev: board fully cleared (all days)' }, 200);
   } catch (error) {
     console.error(`Dev clear-board failed: ${error}`);
