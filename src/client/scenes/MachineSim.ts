@@ -1384,8 +1384,14 @@ export class MachineSim extends Scene {
     this.playing = false;
     const kf = this.keyframes[this.frame];
     if (!kf) return;
-    if (this.playOutcome === 'goal') this.celebrateGoal(kf.x, kf.y);
-    else this.triggerFailure(kf.x, kf.y);
+    if (this.playOutcome === 'goal') {
+      this.celebrateGoal(kf.x, kf.y);
+    } else {
+      this.triggerFailure(kf.x, kf.y);
+      // Closure after a miss: how far the marble got.
+      const dist = Math.round(Math.hypot(kf.x - GOAL.x, kf.y - GOAL.y));
+      this.showToast(`${this.playOutcome} · ${dist}u to goal`);
+    }
     // Let the result land, then return the marble to the chute so the board
     // always looks "ready to run" when idle (a marble lying on the floor reads
     // as broken). Applies to every outcome: goal, floored, stuck.
