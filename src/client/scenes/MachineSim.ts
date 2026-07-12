@@ -3,7 +3,6 @@ import * as Phaser from 'phaser';
 import type { Keyframe, SimOutcome } from '../../shared/sim/types';
 import {
   simulate,
-  hashKeyframes,
   FIXED_DELTA_MS,
   WORLD_WIDTH,
   WORLD_HEIGHT,
@@ -576,8 +575,22 @@ export class MachineSim extends Scene {
     const count = this.state?.parts.length ?? 0;
     const cap = this.state?.maxParts ?? 0;
     this.dayChipText.setText(
-      this.boardFull() ? `board full · ${count}/${cap}` : `👷 ${eng} today · ${count}/${cap}`
+      this.boardFull() ? `🔒 board full · ${count}/${cap}` : `👷 ${eng} · ${count}/${cap}`
     );
+  }
+
+  /** Player-facing phrase for a run outcome (no sim jargon like "timeout"). */
+  private outcomeLabel(o: SimOutcome): string {
+    switch (o) {
+      case 'goal':
+        return 'reached the goal! 🎉';
+      case 'floored':
+        return 'fell to the floor';
+      case 'stuck':
+        return 'got stuck';
+      case 'timeout':
+        return 'ran out of time';
+    }
   }
 
   private async loadDailyReport(): Promise<void> {
@@ -601,24 +614,26 @@ export class MachineSim extends Scene {
     if (sec === this.lastBannerSec) return; // once per second
     this.lastBannerSec = sec;
 
-    const countdown = this.nextRunUtc
+    const cd = this.nextRunUtc
       ? `${String(Math.floor(sec / 3600)).padStart(2, '0')}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
       : '—';
 
+    // Pre-first-run folds the countdown into the phrase; run states append it —
+    // all three fit a 375px line (worst case ≈ "Lv 12 · 1234u to goal ▼ · next 23:59:59").
     const r = this.dailyReport;
-    let summary = 'no official run yet';
-    if (r) {
-      if (r.solved) {
-        summary = `Lv ${r.level} SOLVED 🎉`;
-      } else {
-        let trend = '';
-        if (r.previousDistance !== null) {
-          trend = r.distanceToGoal < r.previousDistance ? ' ▲' : r.distanceToGoal > r.previousDistance ? ' ▼' : ' =';
-        }
-        summary = `Lv ${r.level} · ${r.distanceToGoal}u to goal${trend}`;
+    let banner: string;
+    if (!r) {
+      banner = this.nextRunUtc ? `⏳ first run in ${cd}` : 'the machine runs daily at midnight UTC';
+    } else if (r.solved) {
+      banner = `Lv ${r.level} solved 🎉 · next run ${cd}`;
+    } else {
+      let trend = '';
+      if (r.previousDistance !== null) {
+        trend = r.distanceToGoal < r.previousDistance ? ' ▲' : r.distanceToGoal > r.previousDistance ? ' ▼' : ' =';
       }
+      banner = `Lv ${r.level} · ${r.distanceToGoal}u to goal${trend} · next run ${cd}`;
     }
-    this.bannerText.setText(`${summary}  ·  next run ${countdown}`);
+    this.bannerText.setText(banner);
   }
 
   /**
@@ -659,10 +674,10 @@ export class MachineSim extends Scene {
     this.buildGhost();
     this.showToast(
       type === 'portal'
-        ? 'drag ENTRY onto the board, release, then grab again for EXIT'
+        ? 'drop the ENTRY, then grab again to place the EXIT'
         : drag
-          ? 'drag onto the board & release, then Confirm'
-          : 'drag the ghost to place it, then Confirm'
+          ? 'drop it on the board, then tap ✓ to confirm'
+          : 'drag it into place, then tap ✓ to confirm'
     );
     this.evaluateGhost();
     this.highlightSelectedCard(type);
@@ -1018,7 +1033,7 @@ export class MachineSim extends Scene {
 
     const check = validatePlacement(req, this.placeCtx());
     if (!check.ok) {
-      this.showToast(`can't place: ${check.reason}`);
+      this.showToast(`can't place there — ${check.reason}`);
       SFX.refuse();
       return;
     }
@@ -1051,7 +1066,7 @@ export class MachineSim extends Scene {
     this.landPart(optimistic);
     this.refreshTray();
     this.updateHud();
-    this.showToast(`placed your ${req.type} — the machine runs at midnight`);
+    this.showToast(`placed your ${req.type} — the machine runs tonight at midnight UTC`);
 
     // Reconcile with the server in the background.
     try {
@@ -1137,13 +1152,13 @@ export class MachineSim extends Scene {
       seed: seedForDay(level.id, day),
       level: buildRunLevel(level, this.state?.parts ?? [], this.ghostAsPlaced() ?? undefined),
     });
-    const tag = this.machine.selected ? ' +ghost' : '';
-    this.showToast(`test run${tag} · ${result.outcome} · ${hashKeyframes(result.keyframes)}`);
+    const scope = this.machine.selected ? 'test run with your part' : 'test run';
+    this.showToast(`${scope} — ${this.outcomeLabel(result.outcome)}`);
     this.startPlayback(result.keyframes, result.outcome);
   }
 
   private async runOfficial(): Promise<void> {
-    this.showToast('fetching official run…');
+    this.showToast('loading the official run…');
     try {
       const res = await this.timedFetch('/api/official-run');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1154,13 +1169,13 @@ export class MachineSim extends Scene {
       const stale = data.partCount !== liveCount;
       this.showToast(
         stale
-          ? `official run · ${data.day} · board changed since (${data.partCount}→${liveCount}) — ▶ TEST for live`
-          : `official run · ${data.day} · ${data.outcome}`
+          ? `official run from ${data.day} — the board has changed since; tap ▶ TEST RUN to see it live`
+          : `official run (${data.day}) — ${this.outcomeLabel(data.outcome)}`
       );
       this.startPlayback(data.keyframes, data.outcome);
     } catch (err) {
       console.error('official run fetch failed:', err);
-      this.showToast('official run unavailable (needs server)');
+      this.showToast('official run needs the server — offline preview');
     }
   }
 
@@ -1198,7 +1213,7 @@ export class MachineSim extends Scene {
       this.triggerFailure(kf.x, kf.y);
       // Closure after a miss: how far the marble got.
       const dist = Math.round(Math.hypot(kf.x - GOAL.x, kf.y - GOAL.y));
-      this.showToast(`${this.playOutcome} · ${dist}u to goal`);
+      this.showToast(`${this.outcomeLabel(this.playOutcome)} — ${dist}u from the goal`);
     }
     // Let the result land, then return the marble to the chute so the board
     // always looks "ready to run" when idle (a marble lying on the floor reads
@@ -1434,7 +1449,9 @@ export class MachineSim extends Scene {
       .setOrigin(0.5, 0)
       .setDepth(DEPTH_ACTION);
 
-    this.toast = this.add.text(0, HUD_H + 30, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 } }).setOrigin(0.5, 0).setDepth(DEPTH_PANEL).setAlpha(0);
+    // wordWrap keeps a long toast on multiple centered lines instead of running
+    // off a 375px screen; the wrap width is retuned to the viewport in refreshLayout.
+    this.toast = this.add.text(0, HUD_H + 30, '', { fontFamily: 'monospace', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 8, y: 3 }, align: 'center', wordWrap: { width: 340 } }).setOrigin(0.5, 0).setDepth(DEPTH_PANEL).setAlpha(0);
 
     // Screen-space degree readout that floats above the ghost (kept readable).
     this.rotText = this.add
@@ -1940,6 +1957,7 @@ export class MachineSim extends Scene {
     this.dayChipText.setPosition(width - 16, HUD_H / 2);
     this.bannerText.setPosition(width / 2, HUD_H + 3);
     this.toast.setPosition(width / 2, HUD_H + 30);
+    this.toast.setWordWrapWidth(width - 28);
 
     // Action buttons row (just above the tray). The mute toggle tucks into the
     // bottom-left corner of this row — a thumb-friendly HUD corner clear of the
