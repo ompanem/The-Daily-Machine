@@ -136,6 +136,18 @@ highlights what broke and who placed it.
   (roll/rollStop) whose lowpass+level follow marble speed, driven from
   this.playing EVERY frame so it stops within one frame on every run-end path,
   plus rollStop on mute / tab-hide / scene shutdown.
+- (3-CORRECTION) PLAYFIELD now fills the viewport WIDTH at phone widths, not just
+  the backdrop: fit-to-WIDTH (fitScale=(width-BOARD_INSET=6)/WORLD_WIDTH, ~3px/
+  side, riveted frame flush). World taller than a short slot is CROPPED via opaque
+  top/bottom mattes (hudBar/trayBand redrawn opaque — Phaser-4 WebGL no-ops
+  setMask), board TOP-anchored (idleCam oy=boardTop) to keep the spawn/marble
+  visible. Desktop caps at MAX_BOARD_W=560 and shows the whole board on the
+  backdrop. WORLD_WIDTH/HEIGHT (1024×1600) UNCHANGED — official-run + seed replay
+  parity intact. Caveat: NO idle camera pan, so on short/wide slots (screen height
+  < ~200+width*1.56, e.g. 375×667) the GOAL crops out at idle; tall phones
+  (≥~786px @375) show the whole board with no gutter. Follow-up if it bites in
+  playtest: clamped idle drag-pan. Report — playfield/viewport: 375→369/375,
+  430→424/430.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless

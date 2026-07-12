@@ -36,6 +36,11 @@ import { SFX } from '../audio/sound';
 
 const HUD_H = 44;
 const ACTION_H = 54;
+// The playfield spans the viewport WIDTH at phone widths (fit-to-width), inset a
+// few px so the riveted frame reads flush without touching the very edge. On
+// desktop it grows only up to MAX_BOARD_W, then centers on the blueprint backdrop.
+const BOARD_INSET = 6; // total horizontal inset (px) — playfield width = viewport - this
+const MAX_BOARD_W = 560; // desktop cap; below this the board fills the width
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
@@ -114,6 +119,7 @@ export class MachineSim extends Scene {
   private fitScale = 1;
   private boardTop = HUD_H;
   private boardAreaH = 100;
+  private boardInsetX = 0; // screen x of the playfield's left edge (idle camera ox)
   private shakeX = 0;
 
   // Full-viewport blueprint backdrop (screen space, behind the world) so the
@@ -802,9 +808,9 @@ export class MachineSim extends Scene {
 
   // --- floating confirm/cancel chips --------------------------------------
 
-  /** The bottom of the usable board (above the action row + tray). */
+  /** The bottom of the usable board window (top of the bottom matte). */
   private boardBottom(): number {
-    return this.scale.height - this.trayH - ACTION_H;
+    return this.boardTop + this.boardAreaH;
   }
 
   /**
@@ -1427,12 +1433,10 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private idleCam(): Cam {
-    const scale = this.fitScale;
-    return {
-      scale,
-      ox: (this.scale.width - WORLD_WIDTH * scale) / 2,
-      oy: this.boardTop + (this.boardAreaH - WORLD_HEIGHT * scale) / 2,
-    };
+    // Fill width (ox = boardInsetX) and top-anchor the world (oy = boardTop) so
+    // the spawn/marble stay visible; a taller-than-slot world crops at the bottom
+    // matte. When the whole board fits, it exactly fills the window.
+    return { scale: this.fitScale, ox: this.boardInsetX, oy: this.boardTop };
   }
 
   private followCam(mx: number, my: number): Cam {
@@ -2052,20 +2056,36 @@ export class MachineSim extends Scene {
     this.computeTrayMetrics(width);
     this.styleTray();
 
-    this.boardTop = HUD_H;
-    this.boardAreaH = Math.max(120, height - HUD_H - ACTION_H - this.trayH);
-    this.fitScale = Math.min(width / WORLD_WIDTH, this.boardAreaH / WORLD_HEIGHT);
+    // Board fit. Mobile/narrow: fill the viewport WIDTH (playfield edge-to-edge),
+    // cropping height via the mattes below if the world is taller than the slot.
+    // Desktop: cap at MAX_BOARD_W and prefer showing the whole board (fit height),
+    // centered on the backdrop. World dimensions never change — the official run
+    // and seeded boards replay against fixed WORLD_WIDTH/HEIGHT; this is all
+    // camera-side scale/crop.
+    const availH = height - HUD_H - ACTION_H - this.trayH;
+    const fillW = (width - BOARD_INSET) / WORLD_WIDTH;
+    this.fitScale =
+      width - BOARD_INSET <= MAX_BOARD_W
+        ? fillW // phone widths: playfield spans the viewport width
+        : Math.min(MAX_BOARD_W / WORLD_WIDTH, availH / WORLD_HEIGHT); // desktop: capped, whole board
+    this.boardTop = HUD_H; // board sits directly under the HUD; slack (if any) is below
+    this.boardAreaH = Math.max(120, Math.min(WORLD_HEIGHT * this.fitScale, availH));
+    this.boardInsetX = (width - WORLD_WIDTH * this.fitScale) / 2;
+    const boardBottom = this.boardTop + this.boardAreaH;
 
     if (!this.playing) {
       this.cam = this.idleCam();
       this.world.setScale(this.cam.scale).setPosition(this.cam.ox, this.cam.oy);
     }
 
-    // HUD: anchored top bar with a bottom rule; the mute toggle docks into the
-    // top-right corner and the presence chip sits just left of it (nothing floats).
+    // Top matte: opaque cover above the playfield so the width-filling world never
+    // shows in the HUD. The chips + docked mute sit on it; a rule is the board's
+    // top frame edge. (Phaser-4 WebGL no-ops setMask, so opaque mattes are the
+    // reliable clip.)
     this.hudBar.clear();
-    this.hudBar.fillStyle(COLORS.panel, 0.55).fillRect(0, 0, width, HUD_H);
-    this.hudBar.lineStyle(1, UI.stroke, 0.35).lineBetween(0, HUD_H, width, HUD_H);
+    this.hudBar.fillStyle(COLORS.bgDeep, 1).fillRect(0, 0, width, HUD_H);
+    this.hudBar.fillStyle(COLORS.panel, 0.5).fillRect(0, 0, width, HUD_H);
+    this.hudBar.lineStyle(2, COLORS.steelDark, 0.9).lineBetween(0, HUD_H, width, HUD_H);
 
     const muteX = width - 26;
     this.soundToggle.setPosition(muteX, HUD_H / 2);
@@ -2087,12 +2107,14 @@ export class MachineSim extends Scene {
     this.testBtn.container.setPosition(width / 2 - 72, actionY);
     this.officialBtn.container.setPosition(width / 2 + 72, actionY);
 
-    // Tray band along the bottom. Cards are children of trayContent (at
-    // trayBaseY); only their x is laid out here — y (lift) is set on selection.
-    // All five launch cards fit without scrolling; clampTray centers the row.
+    // Bottom matte: opaque cover from the playfield's bottom edge down through the
+    // action row + tray, hiding the world's vertical overflow. Draws the board's
+    // bottom frame edge, then a lighter tray shelf under the cards.
     const trayTop = height - this.trayH;
     this.trayBand.clear();
-    this.trayBand.fillStyle(COLORS.panel, 0.6).fillRect(0, trayTop, width, this.trayH);
+    this.trayBand.fillStyle(COLORS.bgDeep, 1).fillRect(0, boardBottom, width, height - boardBottom);
+    this.trayBand.lineStyle(2, COLORS.steelDark, 0.9).lineBetween(0, boardBottom, width, boardBottom);
+    this.trayBand.fillStyle(COLORS.panel, 0.55).fillRect(0, trayTop, width, this.trayH);
     this.trayBand.lineStyle(1, UI.stroke, 0.35).lineBetween(0, trayTop, width, trayTop);
     this.trayBaseY = height - this.trayH / 2;
     this.trayContent.y = this.trayBaseY;
