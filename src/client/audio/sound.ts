@@ -86,12 +86,93 @@ function blip(o: BlipOpts): void {
 
 function setMuted(m: boolean): void {
   muted = m;
+  if (m) rollStop(); // kill the rolling loop immediately on mute
   if (ctx && master) {
     try {
       master.gain.setTargetAtTime(m ? 0 : MASTER_VOL, ctx.currentTime, 0.015);
     } catch {
       /* ignore */
     }
+  }
+}
+
+// --- Rate-limited contact cue -------------------------------------------
+// The marble can brush several parts in one frame; a global ~80ms gate keeps a
+// burst of contacts from machine-gunning into noise.
+let lastContactAt = -1;
+
+function contact(impact: number): void {
+  if (!ctx || !master || muted) return;
+  const now = ctx.currentTime;
+  if (now - lastContactAt < 0.08) return; // ~80ms rate limit
+  lastContactAt = now;
+  const k = Math.max(0, Math.min(1, impact));
+  // Short woody knock; pitch + level rise a little with impact.
+  blip({ type: 'triangle', from: 150 + k * 130, to: 92 + k * 60, dur: 0.05, peak: 0.1 + k * 0.12, attack: 0.002 });
+}
+
+// --- Rolling loop (one managed voice, owned by the run lifecycle) ---------
+// Looping brown-ish noise through a lowpass whose cutoff + level follow marble
+// speed. The scene drives it from `this.playing` EVERY frame (roll while
+// playing, rollStop otherwise), so it stops within one frame on every path a
+// run can end — the reliability the abandon clause required.
+let noiseBuf: AudioBuffer | null = null;
+let roll: { src: AudioBufferSourceNode; filt: BiquadFilterNode; gain: GainNode } | null = null;
+
+function makeNoiseBuffer(context: AudioContext): AudioBuffer {
+  const len = Math.floor(context.sampleRate * 0.5);
+  const buf = context.createBuffer(1, len, context.sampleRate);
+  const data = buf.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < len; i++) {
+    const white = Math.random() * 2 - 1;
+    last = (last + 0.02 * white) / 1.02; // integrate → brown-ish rumble
+    data[i] = last * 3.5;
+  }
+  return buf;
+}
+
+function roll_(speed01: number): void {
+  if (!ctx || !master || muted) {
+    rollStop();
+    return;
+  }
+  try {
+    if (!noiseBuf) noiseBuf = makeNoiseBuffer(ctx);
+    if (!roll) {
+      const src = ctx.createBufferSource();
+      src.buffer = noiseBuf;
+      src.loop = true;
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+      src.connect(filt).connect(gain).connect(master);
+      src.start();
+      roll = { src, filt, gain };
+    }
+    const s = Math.max(0, Math.min(1, speed01));
+    const now = ctx.currentTime;
+    roll.filt.frequency.setTargetAtTime(320 + s * 1500, now, 0.05);
+    roll.gain.gain.setTargetAtTime(s * 0.16, now, 0.05);
+  } catch {
+    /* never let audio break the game */
+  }
+}
+
+function rollStop(): void {
+  if (!roll) return;
+  const r = roll;
+  roll = null;
+  try {
+    if (ctx) {
+      r.gain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.04);
+      r.src.stop(ctx.currentTime + 0.2);
+    } else {
+      r.src.stop();
+    }
+  } catch {
+    /* ignore */
   }
 }
 
@@ -114,6 +195,26 @@ export const SFX = {
   tick(): void {
     blip({ type: 'square', from: 880, dur: 0.02, peak: 0.12 });
   },
+
+  /** A part is picked up from the tray — soft upward pluck. */
+  select(): void {
+    blip({ type: 'triangle', from: 520, to: 720, dur: 0.05, peak: 0.15, attack: 0.003 });
+  },
+
+  /** ✓/✕ chip tapped — a light confirm (rising) or cancel (falling) blip. */
+  chip(confirm: boolean): void {
+    if (confirm) blip({ type: 'sine', from: 660, to: 900, dur: 0.05, peak: 0.15 });
+    else blip({ type: 'sine', from: 480, to: 360, dur: 0.05, peak: 0.13 });
+  },
+
+  /** Marble contacts a solid part — rate-limited woody knock (impact 0..1). */
+  contact,
+
+  /** Drive the rolling loop toward this speed (0..1). Call every playing frame. */
+  roll: roll_,
+
+  /** Stop the rolling loop. Idempotent; safe to call on any run-end path. */
+  rollStop,
 
   /** A run (test or official) starts — short rising whoosh. */
   whoosh(): void {

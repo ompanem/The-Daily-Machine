@@ -197,6 +197,8 @@ export class MachineSim extends Scene {
   private nextRunUtc = 0;
   private lastBannerSec = -1;
   private tweenLeakFrame = 0;
+  /** True while the rolling-loop voice is active (mirrors this.playing). */
+  private rolling = false;
 
   // Every makeButton container (kept for group show/hide bookkeeping).
   private buttons: Phaser.GameObjects.Container[] = [];
@@ -305,10 +307,12 @@ export class MachineSim extends Scene {
     // placements appear without a reload, plus an immediate check on tab focus.
     this.time.addEvent({ delay: 25000, loop: true, callback: () => void this.pollVersion() });
     this.onVisibility = () => {
-      if (!document.hidden) void this.pollVersion();
+      if (document.hidden) SFX.rollStop(); // don't leave the loop droning on a hidden tab
+      else void this.pollVersion();
     };
     document.addEventListener('visibilitychange', this.onVisibility);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      SFX.rollStop();
       if (this.onVisibility) document.removeEventListener('visibilitychange', this.onVisibility);
     });
   }
@@ -687,6 +691,7 @@ export class MachineSim extends Scene {
   private beginPlacement(type: PlaceablePartType, x: number, y: number, drag: boolean): void {
     if (this.playing) return;
     this.machine.select(type, x, y, drag);
+    SFX.select(); // soft pluck as the part lifts off the tray
     this.buildGhost();
     this.showToast(
       type === 'portal'
@@ -1308,6 +1313,9 @@ export class MachineSim extends Scene {
       } else if (pv.type === 'anvil' && !pv.triggered && my > pv.y) {
         pv.view.trigger();
         pv.triggered = true;
+      } else if (pv.type === 'wall' || pv.type === 'ramp' || pv.type === 'conveyor') {
+        // Solid-contact knock (rate-limited in SFX). Fan is a wind zone — no knock.
+        SFX.contact(Math.min(1, this.marbleSpeed() / 12));
       }
     }
   }
@@ -1382,6 +1390,13 @@ export class MachineSim extends Scene {
     this.updateChips();
     this.updateBanner();
     this.checkTweenLeak();
+
+    // Rolling-loop lifecycle, driven by this.playing every frame: the loop stops
+    // within one frame of a run ending on ANY path (natural end, reset, new run).
+    if (this.playing) SFX.roll(Math.min(1, this.marbleSpeed() / 14));
+    else if (this.rolling) SFX.rollStop();
+    this.rolling = this.playing;
+
     if (!this.playing) return;
 
     let eff = delta;
@@ -1692,6 +1707,7 @@ export class MachineSim extends Scene {
     c.setInteractive(new Phaser.Geom.Rectangle(0, 0, HANDLE_HIT, HANDLE_HIT), Phaser.Geom.Rectangle.Contains);
     c.on('pointerdown', () => {
       if (c.getData('enabled') === false) return;
+      SFX.chip(label === 'confirm'); // light tap ack (confirm rises, cancel falls)
       c.setScale(UI.pressScale);
       onClick();
     });

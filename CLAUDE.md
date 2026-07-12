@@ -129,11 +129,20 @@ highlights what broke and who placed it.
   calm steel card outline + quiet part-color accent bar, and breakpoint tray
   sizing (computeTrayMetrics/styleCard: ~67px cards @375 → 96px desktop, sprite
   is the hero). Card size/tray height are now instance fields, not module consts.
-  Gates green, 66 tests. NOTE: ws3 is visually unverified in the live webview —
-  no headless browser here and Devvit playtest needs interactive auth; verified
-  by type-check/lint/build/tests + layout math only. Eyeball at 375px + desktop.
-- Remaining: (6) sound pass 2 — synth tick/blips, rate-limited (~80ms) per-part
-  collision sounds, ATTEMPT a speed-following rolling loop as one run-lifecycle
-  voice, SKIP if clean stop-on-every-path isn't reliable.
+  Gates green, 66 tests; (6) sound pass 2 — added SFX.select (tray pluck),
+  SFX.chip (confirm rises / cancel falls), SFX.contact (rate-limited ~80ms woody
+  knock for wall/ramp/conveyor contacts; trampoline keeps boing, fan silent),
+  and the rolling loop was INCLUDED (not skipped): one managed brown-noise voice
+  (roll/rollStop) whose lowpass+level follow marble speed, driven from
+  this.playing EVERY frame so it stops within one frame on every run-end path,
+  plus rollStop on mute / tab-hide / scene shutdown.
+- ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
+  tests. Hackathon submission deadline 2026-07-15.
+- OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless
+  browser and Devvit playtest needs interactive auth; ws1/2/3/6 verified only by
+  type-check/lint/build/tests + layout/width math. Before submitting, run
+  `devvit playtest` and eyeball: HUD copy at 375px, the blueprint backdrop +
+  docked mute + tray cards at 375px AND desktop, and listen to the new cues
+  (especially that the rolling loop always stops).
 - Open decisions: none blocking. `isModerator` field is wired end-to-end but
   currently only future-use (force-run is menu-only); it's the ready gate.
