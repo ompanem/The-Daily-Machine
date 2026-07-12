@@ -38,3 +38,20 @@ export const CSS = {
 
 export const GRID_MINOR = 32;
 export const GRID_MAJOR = 128;
+
+/**
+ * One control-surface style shared by every button, chip, card and toggle, so
+ * the whole UI reads as a single system: consistent corner radius, a soft top
+ * bevel highlight (not a hard glare), a calm uniform outline (parts carry their
+ * own color via the sprite — the frame stays quiet), and one press response.
+ */
+export const UI = {
+  radius: 12, // corner radius for every rounded control
+  radiusSm: 9, // inner/nested radius (bevel strip, small chips)
+  bevelAlpha: 0.1, // top highlight strip — softer than a bright glare
+  stroke: COLORS.steel, // calm, uniform outline color
+  strokeAlpha: 0.5,
+  strokeW: 1.5,
+  pressScale: 0.96, // gentle push-in on press
+  pressDarken: 0.22, // overlay alpha while pressed
+} as const;

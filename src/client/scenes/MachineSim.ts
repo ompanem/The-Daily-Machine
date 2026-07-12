@@ -28,15 +28,14 @@ import type {
   DailyRunReport,
   SoundPrefResponse,
 } from '../../shared/api';
-import { COLORS, CSS, GRID_MINOR, GRID_MAJOR } from '../render/theme';
+import { COLORS, CSS, UI, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
 import { buildPartView, type PartView } from '../render/partViews';
 import { PlacementMachine } from '../placement/machine';
 import { SFX } from '../audio/sound';
 
-const HUD_H = 46;
-const ACTION_H = 56;
-const TRAY_H = 96;
+const HUD_H = 44;
+const ACTION_H = 54;
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
@@ -58,13 +57,15 @@ const CHIP_DELAY_MS = 150; // fade chips back this long after a drag/rotate ends
 const TRAY_EASE = 0.2; // tray content eases toward its scroll target each frame
 const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 
-// Tray sizing. Sized so all 5 launch cards fit a 375px portrait webview with no
-// scrolling: contentW = 2*EDGE + 5*STRIDE = 371 <= 375, and STRIDE >= CARD_W so
-// adjacent card tap-zones never overlap (verified by the tray-bounds math).
-const CARD_W = 64;
-const CARD_H = 78;
-const CARD_STRIDE = 71;
-const TRAY_EDGE = 8; // left/right content padding
+// Tray sizing is now computed per breakpoint (computeTrayMetrics): the 5 launch
+// cards always fit the viewport with no scrolling, growing from ~66px wide on a
+// 375px phone up to 96px on desktop, with the part sprite as the hero. The card
+// gap and side padding below feed that layout math.
+const CARD_GAP = 6; // horizontal gap between adjacent tray cards
+const CARD_MIN_W = 64; // smallest card (very narrow phones)
+const CARD_MAX_W = 96; // largest card (desktop)
+const TRAY_PAD_V = 12; // vertical padding above+below the card row inside the tray
+const TRAY_EDGE = 8; // left/right content padding (absorbed by centering)
 
 // Input depths so the action row / place panel win hit-testing over the tray.
 const DEPTH_ACTION = 8;
@@ -114,6 +115,17 @@ export class MachineSim extends Scene {
   private boardTop = HUD_H;
   private boardAreaH = 100;
   private shakeX = 0;
+
+  // Full-viewport blueprint backdrop (screen space, behind the world) so the
+  // surround around the framed playfield reads as workshop blueprint, never dead
+  // gutter — "the board is the app" on both a 375px phone and a wide desktop.
+  private backdrop!: Phaser.GameObjects.Graphics;
+
+  // Tray/card metrics, recomputed per breakpoint in computeTrayMetrics().
+  private trayH = 96;
+  private cardW = 68;
+  private cardH = 80;
+  private cardStride = 76;
 
   // playback
   private keyframes: Keyframe[] = [];
@@ -180,6 +192,7 @@ export class MachineSim extends Scene {
   // ui
   private toast!: Phaser.GameObjects.Text;
   private bannerText!: Phaser.GameObjects.Text;
+  private hudBar!: Phaser.GameObjects.Graphics;
   private dailyReport: DailyRunReport | null = null;
   private nextRunUtc = 0;
   private lastBannerSec = -1;
@@ -212,6 +225,9 @@ export class MachineSim extends Scene {
   create(): void {
     this.cameras.main.setBackgroundColor(COLORS.bgDeep);
     generateTextures(this);
+
+    // Screen-space blueprint backdrop behind everything (drawn in refreshLayout).
+    this.backdrop = this.add.graphics().setDepth(-1000);
 
     this.world = this.add.container(0, 0);
     this.setupBoard();
@@ -783,7 +799,7 @@ export class MachineSim extends Scene {
 
   /** The bottom of the usable board (above the action row + tray). */
   private boardBottom(): number {
-    return this.scale.height - TRAY_H - ACTION_H;
+    return this.scale.height - this.trayH - ACTION_H;
   }
 
   /**
@@ -1436,8 +1452,13 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private setupHud(): void {
+    // Anchored top HUD bar (full-width strip drawn in refreshLayout) so the chips
+    // and docked mute toggle read as one bar, not free-floating pills.
+    this.hudBar = this.add.graphics();
+
     const left = this.add.graphics();
-    left.fillStyle(COLORS.panel, 0.9).fillRoundedRect(8, 7, 152, HUD_H - 14, 8);
+    left.fillStyle(COLORS.panel, 0.92).fillRoundedRect(8, 6, 150, HUD_H - 12, UI.radiusSm);
+    left.lineStyle(UI.strokeW, UI.stroke, UI.strokeAlpha).strokeRoundedRect(8, 6, 150, HUD_H - 12, UI.radiusSm);
     this.pointsChipText = this.add.text(18, HUD_H / 2, '', { fontFamily: 'Arial Black', fontSize: '12px', color: CSS.brass }).setOrigin(0, 0.5);
 
     this.dayChipRight = this.add.graphics();
@@ -1462,8 +1483,12 @@ export class MachineSim extends Scene {
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
+  private trayBand!: Phaser.GameObjects.Graphics;
 
   private setupTray(): void {
+    // Anchored tray band behind the cards (drawn in refreshLayout) so the row
+    // sits on a real shelf rather than floating over the board.
+    this.trayBand = this.add.graphics();
     this.trayContent = this.add.container(0, 0);
 
     // Launch scope: the tray renders only the five launch parts. They fit 375px
@@ -1479,29 +1504,80 @@ export class MachineSim extends Scene {
 
   private makeCard(type: PlaceablePartType): Phaser.GameObjects.Container {
     const e = PART_CATALOG[type];
-    const w = CARD_W;
-    const h = CARD_H;
-    const bg = this.add.graphics();
-    bg.fillStyle(COLORS.panel, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 8);
-    bg.lineStyle(2, e.color, 0.8).strokeRoundedRect(-w / 2, -h / 2, w, h, 8);
-
-    const iconScale = 40 / Math.max(e.width, e.height);
-    const icon = buildPartView(this, type, type === 'portal' ? { x: -14, y: -6, rotation: 0, x2: 14, y2: -6 } : { x: 0, y: -8, rotation: 0 });
-    icon.cone?.setVisible(false); // no force-zone cone on the tiny tray icon
-    icon.root.setScale(iconScale);
-
-    // No cost badge: every part is free and equally available (one per day).
-    const label = this.add.text(0, h / 2 - 20, e.label, { fontFamily: 'monospace', fontSize: '9px', color: CSS.chalk }).setOrigin(0.5);
     const glow = this.add.graphics().setVisible(false);
-    glow.lineStyle(3, COLORS.green, 1).strokeRoundedRect(-w / 2 - 2, -h / 2 - 2, w + 4, h + 4, 10);
+    const bg = this.add.graphics();
+    // The sprite is the hero — scale/position are set by styleCard per breakpoint.
+    const icon = buildPartView(this, type, type === 'portal' ? { x: -14, y: -6, rotation: 0, x2: 14, y2: -6 } : { x: 0, y: 0, rotation: 0 });
+    icon.cone?.setVisible(false); // no force-zone cone on the tray icon
+    // No cost badge: every part is free and equally available (one per day).
+    const label = this.add.text(0, 0, e.label, { fontFamily: 'monospace', fontSize: '9px', color: CSS.chalk }).setOrigin(0.5);
 
     const card = this.add.container(0, 0, [glow, bg, icon.root, label]);
     card.setData('type', type);
+    card.setData('bg', bg);
     card.setData('glow', glow);
-    card.setSize(w, h);
+    card.setData('icon', icon);
+    card.setData('label', label);
+    this.styleCard(card);
     // No per-card input handler: press/drag/tap is resolved geometrically in the
     // scene's pointer routing (cardTypeAt) so a card press can flow into a drag.
     return card;
+  }
+
+  /**
+   * (Re)draw a tray card at the current breakpoint size. One shared control
+   * style (soft top bevel, calm steel outline — no loud per-part border) with a
+   * quiet part-color accent bar; the sprite is the hero and scales with the card.
+   */
+  private styleCard(card: Phaser.GameObjects.Container): void {
+    const type = card.getData('type') as PlaceablePartType;
+    const e = PART_CATALOG[type];
+    const w = this.cardW;
+    const h = this.cardH;
+    const r = UI.radius;
+
+    const bg = card.getData('bg') as Phaser.GameObjects.Graphics;
+    bg.clear();
+    bg.fillStyle(COLORS.panel, 1).fillRoundedRect(-w / 2, -h / 2, w, h, r);
+    bg.fillStyle(0xffffff, UI.bevelAlpha).fillRoundedRect(-w / 2 + 2, -h / 2 + 2, w - 4, h * 0.42, UI.radiusSm);
+    bg.lineStyle(UI.strokeW, UI.stroke, UI.strokeAlpha).strokeRoundedRect(-w / 2, -h / 2, w, h, r);
+    // Quiet part-color accent bar near the bottom — color without a loud outline.
+    bg.fillStyle(e.color, 0.85).fillRoundedRect(-w / 2 + 10, h / 2 - 7, w - 20, 3, 1.5);
+
+    const glow = card.getData('glow') as Phaser.GameObjects.Graphics;
+    glow.clear();
+    glow.lineStyle(3, COLORS.green, 1).strokeRoundedRect(-w / 2 - 2, -h / 2 - 2, w + 4, h + 4, r + 2);
+
+    const icon = card.getData('icon') as PartView;
+    const hero = w * 0.62; // sprite occupies most of the card
+    icon.root.setScale(hero / Math.max(e.width, e.height)).setPosition(0, -Math.round(h * 0.07));
+
+    const label = card.getData('label') as Phaser.GameObjects.Text;
+    label.setFontSize(w >= 84 ? 11 : 9).setPosition(0, h / 2 - 16);
+
+    card.setSize(w, h);
+  }
+
+  /** Breakpoint tray metrics: biggest card that fits 5 cols + gaps in `width`. */
+  private computeTrayMetrics(width: number): void {
+    const cols = this.cards.length || LAUNCH_PARTS.length;
+    const fit = Math.floor((width - CARD_GAP) / cols) - CARD_GAP;
+    this.cardW = Phaser.Math.Clamp(fit, CARD_MIN_W, CARD_MAX_W);
+    this.cardH = Math.round(this.cardW * 1.16);
+    this.cardStride = this.cardW + CARD_GAP;
+    this.trayH = this.cardH + TRAY_PAD_V * 2;
+  }
+
+  /** Full-viewport blueprint backdrop (fainter than the playfield's grid). */
+  private drawBackdrop(width: number, height: number): void {
+    const g = this.backdrop;
+    g.clear();
+    g.lineStyle(1, COLORS.gridMinor, 0.22);
+    for (let x = 0; x <= width; x += GRID_MINOR) g.lineBetween(x, 0, x, height);
+    for (let y = 0; y <= height; y += GRID_MINOR) g.lineBetween(0, y, width, y);
+    g.lineStyle(1, COLORS.gridMajor, 0.28);
+    for (let x = 0; x <= width; x += GRID_MAJOR) g.lineBetween(x, 0, x, height);
+    for (let y = 0; y <= height; y += GRID_MAJOR) g.lineBetween(0, y, width, y);
   }
 
   /** Dim the whole tray once the player has placed today or the board is full. */
@@ -1526,21 +1602,23 @@ export class MachineSim extends Scene {
   private trayBaseY = 0;
 
   private setupActionButtons(): void {
-    // ACTION_H - 12 = 44 (min touch target height).
-    this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 12, COLORS.portalB, () => this.runLocalTest());
-    this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 12, 0x8a5cff, () => void this.runOfficial());
+    // ACTION_H - 10 = 44 (min touch target height).
+    this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 10, COLORS.portalB, () => this.runLocalTest());
+    this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 10, 0x8a5cff, () => void this.runOfficial());
     this.testBtn.container.setDepth(DEPTH_ACTION);
     this.officialBtn.container.setDepth(DEPTH_ACTION);
   }
 
   /**
-   * A small 🔈/🔇 mute toggle in the HUD corner. Reflects SFX.isMuted(); tapping
-   * flips it, plays a confirmation tick, and persists per-user (server-side).
+   * A small 🔈/🔇 mute toggle docked into the HUD's top-right corner (see
+   * refreshLayout — not floating). Reflects SFX.isMuted(); tapping flips it,
+   * plays a confirmation tick, and persists per-user (server-side).
    */
   private setupSoundToggle(): void {
-    const bg = this.add.circle(0, 0, 18, COLORS.panel, 0.95).setStrokeStyle(1, COLORS.steelDark);
-    this.soundIcon = this.add.text(0, 0, '🔈', { fontSize: '16px' }).setOrigin(0.5);
-    this.soundToggle = this.add.container(0, 0, [bg, this.soundIcon]).setDepth(DEPTH_PANEL + 1);
+    const bg = this.add.circle(0, 0, 15, COLORS.panel, 0.95).setStrokeStyle(UI.strokeW, UI.stroke, UI.strokeAlpha);
+    const bevel = this.add.circle(0, -4, 9, 0xffffff, UI.bevelAlpha);
+    this.soundIcon = this.add.text(0, 0, '🔈', { fontSize: '15px' }).setOrigin(0.5);
+    this.soundToggle = this.add.container(0, 0, [bg, bevel, this.soundIcon]).setDepth(DEPTH_PANEL + 1);
     this.soundToggle.setSize(44, 44);
     // Top-left origin hit area (see makeButton): Phaser adds displayOrigin, so a
     // centered rect would leave only a quadrant tappable.
@@ -1603,16 +1681,18 @@ export class MachineSim extends Scene {
    * show/hide bookkeeping.
    */
   private makeChip(icon: string, fill: number, label: string, onClick: () => void): Phaser.GameObjects.Container {
-    const bg = this.add.circle(0, 0, 20, fill, 1).setStrokeStyle(2, COLORS.bgDeep);
+    const bg = this.add.circle(0, 0, 20, fill, 1).setStrokeStyle(UI.strokeW, COLORS.bgDeep, 0.9);
+    // Soft top highlight, matching the shared control bevel.
+    const bevel = this.add.circle(0, -5, 12, 0xffffff, UI.bevelAlpha);
     const txt = this.add.text(0, 0, icon, { fontFamily: 'Arial Black', fontSize: '20px', color: '#ffffff' }).setOrigin(0.5);
-    const c = this.add.container(0, 0, [bg, txt]);
+    const c = this.add.container(0, 0, [bg, bevel, txt]);
     c.setSize(HANDLE_HIT, HANDLE_HIT);
     c.setData('enabled', true);
     c.setData('label', `chip:${label}`);
     c.setInteractive(new Phaser.Geom.Rectangle(0, 0, HANDLE_HIT, HANDLE_HIT), Phaser.Geom.Rectangle.Contains);
     c.on('pointerdown', () => {
       if (c.getData('enabled') === false) return;
-      c.setScale(0.9);
+      c.setScale(UI.pressScale);
       onClick();
     });
     c.on('pointerup', () => c.setScale(1));
@@ -1625,10 +1705,12 @@ export class MachineSim extends Scene {
 
   private makeButton(label: string, w: number, h: number, fill: number, onClick: () => void): Btn {
     const bg = this.add.graphics();
-    bg.fillStyle(fill, 1).fillRoundedRect(-w / 2, -h / 2, w, h, 10);
-    bg.fillStyle(0xffffff, 0.14).fillRoundedRect(-w / 2 + 2, -h / 2 + 2, w - 4, h / 2.6, 8);
+    bg.fillStyle(fill, 1).fillRoundedRect(-w / 2, -h / 2, w, h, UI.radius);
+    // Soft top bevel + a calm outline — one control style across the whole UI.
+    bg.fillStyle(0xffffff, UI.bevelAlpha).fillRoundedRect(-w / 2 + 2, -h / 2 + 2, w - 4, h * 0.42, UI.radiusSm);
+    bg.lineStyle(UI.strokeW, 0x000000, 0.18).strokeRoundedRect(-w / 2, -h / 2, w, h, UI.radius);
     const darken = this.add.graphics().setAlpha(0);
-    darken.fillStyle(0x000000, 0.28).fillRoundedRect(-w / 2, -h / 2, w, h, 10);
+    darken.fillStyle(0x000000, UI.pressDarken).fillRoundedRect(-w / 2, -h / 2, w, h, UI.radius);
     const txt = this.add.text(0, 0, label, { fontFamily: 'Arial Black', fontSize: '13px', color: '#ffffff' }).setOrigin(0.5);
     const container = this.add.container(0, 0, [bg, darken, txt]);
     container.setSize(w, h);
@@ -1644,7 +1726,7 @@ export class MachineSim extends Scene {
     container.setData('label', label);
     const press = (on: boolean): void => {
       if (container.getData('enabled') === false) return;
-      container.setScale(on ? 0.95 : 1);
+      container.setScale(on ? UI.pressScale : 1);
       darken.setAlpha(on ? 1 : 0);
     };
     // Fire on pointerDOWN, not up: a button must be immune to finger/mouse slop
@@ -1705,7 +1787,7 @@ export class MachineSim extends Scene {
       return;
     }
     // IDLE: figure out what the tray-band press is for.
-    if (p.y <= this.scale.height - TRAY_H) return;
+    if (p.y <= this.scale.height - this.trayH) return;
 
     this.dragStartX = p.x;
     this.dragStartY = p.y;
@@ -1909,10 +1991,10 @@ export class MachineSim extends Scene {
 
   /** The card type under a tray-band pointer, or null (regardless of availability). */
   private cardTypeAt(p: Phaser.Input.Pointer): PlaceablePartType | null {
-    if (p.y < this.scale.height - TRAY_H) return null;
+    if (p.y < this.scale.height - this.trayH) return null;
     for (let i = 0; i < this.cards.length; i++) {
-      const screenX = this.trayContent.x + TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
-      if (Math.abs(p.x - screenX) <= CARD_W / 2) {
+      const screenX = this.trayContent.x + TRAY_EDGE + this.cardW / 2 + i * this.cardStride;
+      if (Math.abs(p.x - screenX) <= this.cardW / 2) {
         const card = this.cards[i];
         if (!card) return null;
         return card.getData('type') as PlaceablePartType;
@@ -1929,9 +2011,15 @@ export class MachineSim extends Scene {
    * sub-375px fallback where drag-scroll still works, just without chevrons.
    */
   private clampTray(x: number): number {
-    const contentW = TRAY_EDGE * 2 + this.cards.length * CARD_STRIDE;
+    const contentW = this.trayContentW();
     if (contentW <= this.scale.width) return Math.round((this.scale.width - contentW) / 2);
     return Phaser.Math.Clamp(x, this.scale.width - contentW, 0);
+  }
+
+  /** Total width of the centered card row (including edge padding). */
+  private trayContentW(): number {
+    const n = this.cards.length;
+    return TRAY_EDGE * 2 + n * this.cardW + (n - 1) * CARD_GAP;
   }
 
   // ======================================================================
@@ -1942,8 +2030,14 @@ export class MachineSim extends Scene {
     const { width, height } = this.scale;
     this.cameras.resize(width, height);
 
+    // Full-bleed blueprint surround, then breakpoint tray sizing (both feed the
+    // heights below, so compute them before the board fit).
+    this.drawBackdrop(width, height);
+    this.computeTrayMetrics(width);
+    this.styleTray();
+
     this.boardTop = HUD_H;
-    this.boardAreaH = Math.max(120, height - HUD_H - ACTION_H - TRAY_H);
+    this.boardAreaH = Math.max(120, height - HUD_H - ACTION_H - this.trayH);
     this.fitScale = Math.min(width / WORLD_WIDTH, this.boardAreaH / WORLD_HEIGHT);
 
     if (!this.playing) {
@@ -1951,33 +2045,52 @@ export class MachineSim extends Scene {
       this.world.setScale(this.cam.scale).setPosition(this.cam.ox, this.cam.oy);
     }
 
-    // HUD
+    // HUD: anchored top bar with a bottom rule; the mute toggle docks into the
+    // top-right corner and the presence chip sits just left of it (nothing floats).
+    this.hudBar.clear();
+    this.hudBar.fillStyle(COLORS.panel, 0.55).fillRect(0, 0, width, HUD_H);
+    this.hudBar.lineStyle(1, UI.stroke, 0.35).lineBetween(0, HUD_H, width, HUD_H);
+
+    const muteX = width - 26;
+    this.soundToggle.setPosition(muteX, HUD_H / 2);
+
+    const chipRight = muteX - 26; // right edge of the presence chip, left of the mute
+    const chipW = Math.max(96, Math.min(196, chipRight - 166)); // clear the left chip; never negative
     this.dayChipRight.clear();
-    this.dayChipRight.fillStyle(COLORS.panel, 0.9).fillRoundedRect(width - 200, 7, 192, HUD_H - 14, 8);
-    this.dayChipText.setPosition(width - 16, HUD_H / 2);
-    this.bannerText.setPosition(width / 2, HUD_H + 3);
-    this.toast.setPosition(width / 2, HUD_H + 30);
+    this.dayChipRight.fillStyle(COLORS.panel, 0.92).fillRoundedRect(chipRight - chipW, 6, chipW, HUD_H - 12, UI.radiusSm);
+    this.dayChipRight.lineStyle(UI.strokeW, UI.stroke, UI.strokeAlpha).strokeRoundedRect(chipRight - chipW, 6, chipW, HUD_H - 12, UI.radiusSm);
+    this.dayChipText.setPosition(chipRight - 10, HUD_H / 2);
+
+    this.bannerText.setPosition(width / 2, HUD_H + 4);
+    this.toast.setPosition(width / 2, HUD_H + 28);
     this.toast.setWordWrapWidth(width - 28);
 
-    // Action buttons row (just above the tray). The mute toggle tucks into the
-    // bottom-left corner of this row — a thumb-friendly HUD corner clear of the
-    // centered TEST/OFFICIAL buttons.
-    const actionY = height - TRAY_H - ACTION_H / 2;
+    // Action buttons row (just above the tray), centered — the mute no longer
+    // lives here (it's docked in the HUD), so the row is a clean pair of buttons.
+    const actionY = height - this.trayH - ACTION_H / 2;
     this.testBtn.container.setPosition(width / 2 - 72, actionY);
     this.officialBtn.container.setPosition(width / 2 + 72, actionY);
-    this.soundToggle.setPosition(26, actionY);
 
     // Tray band along the bottom. Cards are children of trayContent (at
     // trayBaseY); only their x is laid out here — y (lift) is set on selection.
     // All five launch cards fit without scrolling; clampTray centers the row.
-    this.trayBaseY = height - TRAY_H / 2;
+    const trayTop = height - this.trayH;
+    this.trayBand.clear();
+    this.trayBand.fillStyle(COLORS.panel, 0.6).fillRect(0, trayTop, width, this.trayH);
+    this.trayBand.lineStyle(1, UI.stroke, 0.35).lineBetween(0, trayTop, width, trayTop);
+    this.trayBaseY = height - this.trayH / 2;
     this.trayContent.y = this.trayBaseY;
     this.cards.forEach((card, i) => {
-      card.x = TRAY_EDGE + CARD_W / 2 + i * CARD_STRIDE;
+      card.x = TRAY_EDGE + this.cardW / 2 + i * this.cardStride;
     });
     this.trayContent.x = this.clampTray(this.trayContent.x);
     this.trayTargetX = this.trayContent.x;
     // The floating ✓/✕ chips are positioned per-frame beside the part (updateChips).
+  }
+
+  /** Re-draw every tray card at the current breakpoint size. */
+  private styleTray(): void {
+    for (const card of this.cards) this.styleCard(card);
   }
 }
 

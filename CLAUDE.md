@@ -119,16 +119,21 @@ highlights what broke and who placed it.
   on a miss; (1) STRIP dev tools — removed DEV_PERF/DEV_HITVIZ/DEV_PHYSVIZ flags,
   HITVIZ/physViz overlays, in-scene 🛠 panel + /api/dev/*, and the two dev menu
   items; KEPT force-daily-run (relabeled "Run the machine now"); added
-  `isModerator` to machine-state as the mod-only-UI gate. Kept the non-UI
-  regression guards (tween-leak warn, timedFetch wrapper) and buildRunLevel/
-  ghostAsPlaced (test-run sim). Gates green, 66 tests.
-- Remaining: (2) HUD copy pass + audit at 375px (start here: shorten the cramped
-  "no official run yet" banner). (3) layout recomposition — "board is the app"
-  (full-width mobile zero gutters, full-bleed blueprint desktop w/ integrated
-  riveted frame, mute docked into HUD, nothing floating) + (a) button/control
-  restyle into one system, (b) tray cards resized per-breakpoint (~66–70px @375
-  → ~96px desktop, sprite is the hero). (6) sound pass 2 — synth tick/blips,
-  rate-limited (~80ms) per-part collision sounds, ATTEMPT speed-following rolling
-  loop as one run-lifecycle voice, SKIP if clean stop-on-every-path isn't reliable.
+  `isModerator` to machine-state as the mod-only-UI gate; (2) HUD copy pass —
+  per-state banner ("⏳ first run in …" pre-run), outcomeLabel() (no sim jargon),
+  de-jargoned toasts (dropped keyframe hash), toast wordWraps to viewport;
+  (3) layout recomposition — full-viewport blueprint backdrop (drawBackdrop) so
+  the surround is never dead gutter, anchored HUD bar + tray band, mute DOCKED
+  into HUD top-right (no longer floating in the action row), shared UI style in
+  theme.ts (UI = radius/bevel/press/stroke) applied to buttons/chips/cards/toggle,
+  calm steel card outline + quiet part-color accent bar, and breakpoint tray
+  sizing (computeTrayMetrics/styleCard: ~67px cards @375 → 96px desktop, sprite
+  is the hero). Card size/tray height are now instance fields, not module consts.
+  Gates green, 66 tests. NOTE: ws3 is visually unverified in the live webview —
+  no headless browser here and Devvit playtest needs interactive auth; verified
+  by type-check/lint/build/tests + layout math only. Eyeball at 375px + desktop.
+- Remaining: (6) sound pass 2 — synth tick/blips, rate-limited (~80ms) per-part
+  collision sounds, ATTEMPT a speed-following rolling loop as one run-lifecycle
+  voice, SKIP if clean stop-on-every-path isn't reliable.
 - Open decisions: none blocking. `isModerator` field is wired end-to-end but
   currently only future-use (force-run is menu-only); it's the ready gate.
