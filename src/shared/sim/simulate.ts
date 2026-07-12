@@ -15,14 +15,13 @@ import {
   GOAL_RADIUS,
   SETTLE_SPEED,
   SETTLE_STEPS,
+  WALL_THICKNESS,
 } from './constants';
 
 const { Engine, Composite, Bodies, Body } = Matter;
 
 /** Round to 2 decimals so stored/serialized keyframes are compact and stable. */
 const round2 = (n: number): number => Math.round(n * 100) / 100;
-
-const WALL_THICKNESS = 60;
 
 /** Steps a portal is disabled after firing, so the marble can leave the exit. */
 const PORTAL_COOLDOWN_STEPS = 18;

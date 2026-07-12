@@ -14,8 +14,9 @@ import {
   getLevel,
   buildRunLevel,
   seedForDay,
+  levelBodies,
 } from '../../shared/sim';
-import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
+import { LAUNCH_PARTS, PART_CATALOG, isPlaceableType, type PlaceablePartType } from '../../shared/catalog';
 import { type PlacedPart } from '../../shared/placement';
 import { validatePlacement, type PlacementContext } from '../../shared/economy';
 import type {
@@ -81,6 +82,12 @@ const DEV_PERF = true;
 // hypothesis behind the ~2s button latency.
 const DEV_HITVIZ = true;
 
+// DEV TOOLS (remove before submission): physics-ghost overlay. Draws every sim
+// body's outline (walls + seed scaffolding + placed parts) over the board so a
+// physics/visual mismatch — the marble bouncing where nothing is drawn — is
+// visible on sight. Toggle with the 'P' key at runtime.
+const DEV_PHYSVIZ = true;
+
 type PlacedView = {
   view: PartView;
   type: PlaceablePartType;
@@ -102,6 +109,10 @@ export class MachineSim extends Scene {
   private trailLayer!: Phaser.GameObjects.Container;
   private ghostLayer!: Phaser.GameObjects.Container;
   private fxLayer!: Phaser.GameObjects.Container;
+  /** Fixed level scaffolding (seedParts) — simulated AND now rendered here. */
+  private seedLayer!: Phaser.GameObjects.Container;
+  private seedViews: PartView[] = [];
+  private seedLevel = -1; // level whose seedParts are currently rendered
   private marble!: Phaser.GameObjects.Image;
   private marbleShadow!: Phaser.GameObjects.Ellipse;
   private marbleBaseScale = 1;
@@ -194,6 +205,10 @@ export class MachineSim extends Scene {
   private hitVizText!: Phaser.GameObjects.Text;
   private hitVizOn = DEV_HITVIZ;
 
+  // DEV physics-ghost overlay (draws sim bodies over the board, in world space)
+  private physViz!: Phaser.GameObjects.Graphics;
+  private physVizOn = false;
+
   // Every makeButton container, for the DEV miss-logger. lastButtonFireAt is the
   // performance.now() of the most recent button activation.
   private buttons: Phaser.GameObjects.Container[] = [];
@@ -229,17 +244,20 @@ export class MachineSim extends Scene {
     this.world = this.add.container(0, 0);
     this.setupBoard();
 
+    this.seedLayer = this.add.container(0, 0);
     this.trailLayer = this.add.container(0, 0);
     this.partsLayer = this.add.container(0, 0);
     this.ghostLayer = this.add.container(0, 0);
     this.fxLayer = this.add.container(0, 0);
     this.guide = this.add.graphics();
+    this.physViz = this.add.graphics().setDepth(50).setVisible(false); // dev physics overlay
 
     this.marbleShadow = this.add.ellipse(SPAWN.x, SPAWN.y + MARBLE_RADIUS, MARBLE_RADIUS * 2.2, MARBLE_RADIUS * 0.9, 0x000000, 0.35);
     this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
     this.marbleBaseScale = this.marble.scaleY;
 
-    this.world.add([this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer]);
+    // seedLayer sits below player parts (scaffolding); physViz above everything in-world.
+    this.world.add([this.seedLayer, this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer, this.physViz]);
 
     for (let i = 0; i < 18; i++) {
       const t = this.add.image(0, 0, TEX.marble).setVisible(false);
@@ -280,6 +298,13 @@ export class MachineSim extends Scene {
         this.hitViz.setVisible(this.hitVizOn);
         this.hitVizText.setVisible(this.hitVizOn);
         if (!this.hitVizOn) this.hitViz.clear();
+      });
+    }
+    if (DEV_PHYSVIZ) {
+      this.input.keyboard?.on('keydown-P', () => {
+        this.physVizOn = !this.physVizOn;
+        this.physViz.setVisible(this.physVizOn);
+        if (!this.physVizOn) this.physViz.clear();
       });
     }
     // Esc cancels placement (desktop).
@@ -387,6 +412,7 @@ export class MachineSim extends Scene {
       console.error('machine-state fetch failed:', err);
       this.showToast('offline preview — server unavailable');
     }
+    this.renderSeedParts();
     this.redrawParts();
     this.refreshTray();
     this.updateHud();
@@ -452,6 +478,7 @@ export class MachineSim extends Scene {
         this.landPart(p); // bounce it in
       }
     }
+    this.renderSeedParts(); // re-render scaffolding if the level changed
     this.refreshTray();
     this.updateHud();
     // A newly-arrived part may now overlap our in-progress ghost — re-validate.
@@ -469,6 +496,37 @@ export class MachineSim extends Scene {
     for (const pv of this.placedViews) pv.view.destroy();
     this.placedViews = [];
     for (const part of this.state?.parts ?? []) this.addPartView(part);
+  }
+
+  /**
+   * Render the current level's fixed scaffolding (seedParts). buildRunLevel
+   * feeds these into every sim (test AND official), so they collide with the
+   * marble — they MUST be drawn or the marble appears to bounce off empty space.
+   * Each is scaled to its EXACT sim dimensions (which may differ from the catalog
+   * default, e.g. seed ramps are 180 wide vs the catalog's 160). Rebuilt only
+   * when the level changes.
+   */
+  private renderSeedParts(): void {
+    const level = this.state?.level ?? 1;
+    if (level === this.seedLevel) return; // already drawn for this level
+    this.seedLevel = level;
+    for (const v of this.seedViews) v.destroy();
+    this.seedViews = [];
+    for (const part of getLevel(level).seedParts) {
+      if (!isPlaceableType(part.kind)) continue; // e.g. 'bumper' has no sprite; skip
+      const type = part.kind;
+      const rotation = 'angle' in part ? part.angle : 0;
+      const view = buildPartView(this, type, { x: part.x, y: part.y, rotation });
+      // Stretch the sprite to the seed body's real width/height (catalog may differ).
+      const e = PART_CATALOG[type];
+      if ('width' in part && 'height' in part) {
+        view.root.setScale(part.width / e.width, part.height / e.height);
+      }
+      view.root.setAlpha(0.92);
+      view.cone?.setAlpha(0.3);
+      this.seedLayer.add(view.root);
+      this.seedViews.push(view);
+    }
   }
 
   /** Build + register the view for one part (used by redraw and optimistic add). */
@@ -605,6 +663,40 @@ export class MachineSim extends Scene {
    *             targets, where hit-test order decides who wins the tap.
    * Redrawn every frame so panel slides / tray scroll stay accurate.
    */
+
+  /**
+   * DEV physics-ghost overlay: draw every sim body over the board (in world
+   * space) so a physics/visual mismatch is visible on sight. RED = solid
+   * collision body (must have a visual twin — the marble bounces off these);
+   * CYAN = force/teleport zone (no collision). Uses the exact same inputs as a
+   * run: buildRunLevel(level, placed, ghost) → levelBodies.
+   */
+  private drawPhysViz(): void {
+    const g = this.physViz;
+    g.clear();
+    const level = getLevel(this.state?.level ?? 1);
+    const runLevel = buildRunLevel(level, this.state?.parts ?? [], this.ghostAsPlaced() ?? undefined);
+    for (const b of levelBodies(runLevel)) {
+      const color = b.solid ? 0xff3b3b : 0x00e5ff;
+      g.lineStyle(b.solid ? 2 : 1, color, b.solid ? 0.9 : 0.5);
+      if (b.shape === 'circle') {
+        g.strokeCircle(b.x, b.y, b.r);
+      } else {
+        const hw = b.w / 2;
+        const hh = b.h / 2;
+        const cos = Math.cos(b.angle);
+        const sin = Math.sin(b.angle);
+        const pts = [
+          [-hw, -hh],
+          [hw, -hh],
+          [hw, hh],
+          [-hw, hh],
+        ].map(([lx, ly]) => new Phaser.Math.Vector2(b.x + lx! * cos - ly! * sin, b.y + lx! * sin + ly! * cos));
+        g.strokePoints(pts, true, true);
+      }
+    }
+  }
+
   private drawHitViz(): void {
     const g = this.hitViz;
     g.clear();
@@ -1343,6 +1435,7 @@ export class MachineSim extends Scene {
     this.updateBanner();
     this.checkTweenLeak();
     if (this.hitVizOn) this.drawHitViz();
+    if (this.physVizOn) this.drawPhysViz();
     if (!this.playing) return;
 
     let eff = delta;

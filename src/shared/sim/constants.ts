@@ -24,6 +24,9 @@ export const GRAVITY_Y = 1;
 export const WORLD_WIDTH = 1024;
 export const WORLD_HEIGHT = 1600;
 
+/** Thickness of the static outer walls that contain the marble. */
+export const WALL_THICKNESS = 60;
+
 /** Marble physical properties. */
 export const MARBLE_RADIUS = 16;
 export const MARBLE_RESTITUTION = 0.35;
