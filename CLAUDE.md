@@ -110,14 +110,15 @@ highlights what broke and who placed it.
   once made rotation silently fail.
 
 ## Session state
-- In-flight: ~2s button latency. NEXT: dev hit-area visualizer (draw all
-  interactive hit-rects) + systematic per-button audit, read off the DEV_PERF
-  overlay (FPS · in→handler ms · tweens) and `[fetch]` duration logs.
-- Hypotheses: (a) orphaned looping tweens — FIXED (PartView.destroy), ruled out
-  (no leak warn); (b) onClick awaits server before feedback — addressed by
-  optimistic confirm; (c) tray setMask WebGL no-op — FIXED/removed (separate);
-  (d) input-dispatch starvation / button hit-area overlap — UNCONFIRMED, test next.
-- Just shipped (uncommitted): optimistic confirm (instant part + rollback/toast);
-  setMask removal; DEV_PERF overlay + timedFetch; rotate + tween-leak warn guards.
-- Open: DEV_PERF=true & all DEV TOOLS still in tree; place-part still reads
-  getAllParts twice (server round-trips not batched). Gates green, 51 tests.
+- DONE + committed: (4) seed scaffolding = blueprint terrain (cyan outline+hatch
+  via partBodies, no anim/attribution, exempt from part FX); (5) post-run marble
+  returns to spawn chute ~1.5s after outcome + idle bob + distance-to-goal flash
+  on a miss. Gates green, 71 tests. HEAD 265441f.
+- Remaining: (1) STRIP dev tools before submission — DEV_PERF/DEV_HITVIZ/DEV_PHYSVIZ
+  flags, HITVIZ/physViz overlays, in-scene dev panel, /api/dev/*, menu reset/clear;
+  KEEP Force-daily-run; gate any survivors behind the existing isModerator pattern.
+  (2) HUD copy pass + audit at 375px. (3) layout recomposition — "board is the app"
+  (maximize board, shrink chrome). (6) sound pass 2, incl. a rolling ambient loop
+  with an abandon clause (drop the loop if it fights the webview / adds jank).
+- Open decisions: none blocking. Physics/visual parity now guarded by
+  bodies.ts + physViz ('P'); official run is a cached daily snapshot (labeled stale).
