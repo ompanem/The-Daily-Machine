@@ -46,10 +46,6 @@ import {
   getAllParts,
   getDays,
   hasPlacedToday,
-  resetUserPlacement,
-  clearBoard,
-  postBoardKeys,
-  officialRunKey,
 } from './machine';
 
 const POST = 't3_abc';
@@ -84,51 +80,6 @@ describe('cumulative board across days', () => {
   });
 });
 
-describe('postBoardKeys (pure) — the whole-post key set', () => {
-  it('includes official-run, day index, and per-day parts/seq for each day', () => {
-    const keys = postBoardKeys(POST, ['2026-07-08', '2026-07-09']);
-    expect(keys).toContain(officialRunKey(POST));
-    expect(keys).toContain(`machine:${POST}:days`);
-    for (const day of ['2026-07-08', '2026-07-09']) {
-      expect(keys).toContain(`machine:${POST}:${day}:parts`);
-      expect(keys).toContain(`seq:${POST}:${day}`);
-    }
-  });
-});
-
-describe('clearBoard wipes the whole post (multi-day)', () => {
-  it('removes parts from ALL days, the official run, and the day index', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
-    await commitPlacement(POST, '2026-07-09', part('d2-1', 200, 200));
-    await h.redis.set(officialRunKey(POST), '{"stored":true}');
-
-    expect((await getAllParts(POST)).length).toBe(2);
-
-    await clearBoard(POST);
-
-    expect(await getAllParts(POST)).toEqual([]);
-    expect(await getDays(POST)).toEqual([]);
-    expect(await h.redis.get(officialRunKey(POST))).toBeUndefined();
-  });
-
-  it('does NOT touch per-user placement flags (that is the reset tool)', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
-    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
-    await clearBoard(POST);
-    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(true);
-  });
-
-  it('the dev clear flow (clear + reset caller) leaves an empty, buildable board', async () => {
-    // /api/dev/clear-board composes these so a moderator can iterate: parts gone
-    // AND the caller can place again (their daily flag reset).
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
-    await clearBoard(POST);
-    await resetUserPlacement(POST, '2026-07-08', 'u1');
-    expect(await getAllParts(POST)).toEqual([]);
-    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(false);
-  });
-});
-
 describe('one part per player per day', () => {
   it('commitPlacement marks the author as done for that day only', async () => {
     await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
@@ -137,13 +88,5 @@ describe('one part per player per day', () => {
     expect(await hasPlacedToday(POST, '2026-07-09', 'u1')).toBe(false);
     // A different user is independent.
     expect(await hasPlacedToday(POST, '2026-07-08', 'u2')).toBe(false);
-  });
-
-  it('resetUserPlacement clears a user\'s flag (dev tool)', async () => {
-    await commitPlacement(POST, '2026-07-08', part('d1-1', 100, 100));
-    await resetUserPlacement(POST, '2026-07-08', 'u1');
-    expect(await hasPlacedToday(POST, '2026-07-08', 'u1')).toBe(false);
-    // The part stays on the board — only eligibility resets.
-    expect((await getAllParts(POST)).length).toBe(1);
   });
 });

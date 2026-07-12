@@ -34,22 +34,8 @@
         "endpoint": "/internal/menu/example-form"
       },
       {
-        "label": "Reset my placement (dev)",
-        "description": "Dev tool — let yourself place another part today (remove before submission)",
-        "location": "post",
-        "forUserType": "moderator",
-        "endpoint": "/internal/menu/reset-placement"
-      },
-      {
-        "label": "Clear board (dev)",
-        "description": "Dev tool — wipe the whole board across all days (remove before submission)",
-        "location": "post",
-        "forUserType": "moderator",
-        "endpoint": "/internal/menu/clear-board"
-      },
-      {
-        "label": "Force daily run (dev)",
-        "description": "Dev tool — run the daily cycle now to test/seed it (remove before submission)",
+        "label": "Run the machine now",
+        "description": "Moderator: run today's official simulation immediately instead of waiting for midnight UTC",
         "location": "post",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/force-daily-run"

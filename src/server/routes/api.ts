@@ -21,7 +21,6 @@ import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
 import {
   buildMachineState,
-  clearBoard,
   commitPlacement,
   getAllParts,
   getBoardVersion,
@@ -29,7 +28,6 @@ import {
   hasPlacedToday,
   nextPartId,
   officialRunKey,
-  resetUserPlacement,
 } from '../core/machine';
 
 type ErrorResponse = {
@@ -284,43 +282,3 @@ api.post('/sound-pref', async (c) => {
   return c.json<SoundPrefResponse>({ type: 'sound-pref', muted });
 });
 
-// --- DEV TOOLS (remove before submission) --------------------------------
-// In-scene dev actions mirroring the post ··· menu items, so placement can be
-// tested without the slow menu round-trip. Moderator-only (403 otherwise).
-
-/** True if the requesting user is a moderator of this subreddit. */
-async function isRequestingUserModerator(): Promise<boolean> {
-  const { subredditName } = context;
-  const username = await reddit.getCurrentUsername();
-  if (!subredditName || !username) return false;
-  const mods = await reddit.getModerators({ subredditName, username });
-  const list = await mods.all();
-  return list.some((m) => m.username === username);
-}
-
-api.post('/dev/reset-placement', async (c) => {
-  const { postId, userId } = context;
-  if (!postId || !userId) {
-    return c.json<ErrorResponse>({ status: 'error', message: 'no post/user context' }, 400);
-  }
-  if (!(await isRequestingUserModerator())) {
-    return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
-  }
-  await resetUserPlacement(postId, utcDayKey(), userId);
-  return c.json({ status: 'ok', message: 'placement reset' });
-});
-
-api.post('/dev/clear-board', async (c) => {
-  const { postId, userId } = context;
-  if (!postId) {
-    return c.json<ErrorResponse>({ status: 'error', message: 'no post context' }, 400);
-  }
-  if (!(await isRequestingUserModerator())) {
-    return c.json<ErrorResponse>({ status: 'error', message: 'moderators only' }, 403);
-  }
-  await clearBoard(postId);
-  // Dev iteration: a fresh board should be immediately buildable, so also clear
-  // the caller's one-per-day placement flag (otherwise they'd be locked out).
-  if (userId) await resetUserPlacement(postId, utcDayKey(), userId);
-  return c.json({ status: 'ok', message: 'board cleared' });
-});

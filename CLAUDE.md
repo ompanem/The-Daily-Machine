@@ -103,8 +103,11 @@ highlights what broke and who placed it.
   daily-machine post per install.
 - Placement is NOT transactional: points are read, validated, then
   debited; two simultaneous placements by one user could both pass.
-- Dev tools must be stripped before submission — all sites carry the
-  `DEV TOOLS (remove before submission)` banner (greppable).
+- Dev tools have been stripped (workstream 1). The one surviving moderator
+  tool is "Run the machine now" (post ··· menu, forUserType:"moderator" →
+  /internal/menu/force-daily-run). Mod-only client UI gates on
+  `MachineStateResponse.isModerator` (computed by `currentUserIsModerator`
+  in machine.ts; best-effort, false on any lookup failure).
 - Rotation lesson: discrete controls (rotate) apply directly via
   `setRotation`, never through the position lerp — a lerp-only binding
   once made rotation silently fail.
@@ -113,12 +116,19 @@ highlights what broke and who placed it.
 - DONE + committed: (4) seed scaffolding = blueprint terrain (cyan outline+hatch
   via partBodies, no anim/attribution, exempt from part FX); (5) post-run marble
   returns to spawn chute ~1.5s after outcome + idle bob + distance-to-goal flash
-  on a miss. Gates green, 71 tests. HEAD 265441f.
-- Remaining: (1) STRIP dev tools before submission — DEV_PERF/DEV_HITVIZ/DEV_PHYSVIZ
-  flags, HITVIZ/physViz overlays, in-scene dev panel, /api/dev/*, menu reset/clear;
-  KEEP Force-daily-run; gate any survivors behind the existing isModerator pattern.
-  (2) HUD copy pass + audit at 375px. (3) layout recomposition — "board is the app"
-  (maximize board, shrink chrome). (6) sound pass 2, incl. a rolling ambient loop
-  with an abandon clause (drop the loop if it fights the webview / adds jank).
-- Open decisions: none blocking. Physics/visual parity now guarded by
-  bodies.ts + physViz ('P'); official run is a cached daily snapshot (labeled stale).
+  on a miss; (1) STRIP dev tools — removed DEV_PERF/DEV_HITVIZ/DEV_PHYSVIZ flags,
+  HITVIZ/physViz overlays, in-scene 🛠 panel + /api/dev/*, and the two dev menu
+  items; KEPT force-daily-run (relabeled "Run the machine now"); added
+  `isModerator` to machine-state as the mod-only-UI gate. Kept the non-UI
+  regression guards (tween-leak warn, timedFetch wrapper) and buildRunLevel/
+  ghostAsPlaced (test-run sim). Gates green, 66 tests.
+- Remaining: (2) HUD copy pass + audit at 375px (start here: shorten the cramped
+  "no official run yet" banner). (3) layout recomposition — "board is the app"
+  (full-width mobile zero gutters, full-bleed blueprint desktop w/ integrated
+  riveted frame, mute docked into HUD, nothing floating) + (a) button/control
+  restyle into one system, (b) tray cards resized per-breakpoint (~66–70px @375
+  → ~96px desktop, sprite is the hero). (6) sound pass 2 — synth tick/blips,
+  rate-limited (~80ms) per-part collision sounds, ATTEMPT speed-following rolling
+  loop as one run-lifecycle voice, SKIP if clean stop-on-every-path isn't reliable.
+- Open decisions: none blocking. `isModerator` field is wired end-to-end but
+  currently only future-use (force-run is menu-only); it's the ready gate.

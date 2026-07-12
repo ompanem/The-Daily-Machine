@@ -14,7 +14,6 @@ import {
   getLevel,
   buildRunLevel,
   seedForDay,
-  levelBodies,
   partBodies,
 } from '../../shared/sim';
 import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
@@ -75,23 +74,6 @@ const DEPTH_PANEL = 20;
 // Bright blueprint cyan for fixed level terrain (seedParts) — reads as drawn ON
 // the blueprint grid, unmistakably distinct from the brass player parts.
 const BLUEPRINT = 0x5cc8ff;
-
-// DEV TOOLS (remove before submission): perf overlay (FPS + input→handler
-// latency) and per-fetch duration logging, to diagnose input latency.
-const DEV_PERF = true;
-
-// DEV TOOLS (remove before submission): hit-area visualizer. Draws every
-// interactive object's hit-rect in screen space so overlapping / oversized /
-// phantom (hidden-but-still-interactive) hit areas are visible. Toggle with
-// the 'H' key at runtime. Tests the input-starvation / hit-area-overlap
-// hypothesis behind the ~2s button latency.
-const DEV_HITVIZ = true;
-
-// DEV TOOLS (remove before submission): physics-ghost overlay. Draws every sim
-// body's outline (walls + seed scaffolding + placed parts) over the board so a
-// physics/visual mismatch — the marble bouncing where nothing is drawn — is
-// visible on sight. Toggle with the 'P' key at runtime.
-const DEV_PHYSVIZ = true;
 
 type PlacedView = {
   view: PartView;
@@ -204,23 +186,8 @@ export class MachineSim extends Scene {
   private lastBannerSec = -1;
   private tweenLeakFrame = 0;
 
-  // DEV perf instrumentation
-  private perfText!: Phaser.GameObjects.Text;
-  private lastInputLatency = 0;
-
-  // DEV hit-area visualizer
-  private hitViz!: Phaser.GameObjects.Graphics;
-  private hitVizText!: Phaser.GameObjects.Text;
-  private hitVizOn = DEV_HITVIZ;
-
-  // DEV physics-ghost overlay (draws sim bodies over the board, in world space)
-  private physViz!: Phaser.GameObjects.Graphics;
-  private physVizOn = false;
-
-  // Every makeButton container, for the DEV miss-logger. lastButtonFireAt is the
-  // performance.now() of the most recent button activation.
+  // Every makeButton container (kept for group show/hide bookkeeping).
   private buttons: Phaser.GameObjects.Container[] = [];
-  private lastButtonFireAt = -1;
   private optimisticSeq = 0;
   private pointsChipText!: Phaser.GameObjects.Text;
   private dayChipText!: Phaser.GameObjects.Text;
@@ -232,10 +199,8 @@ export class MachineSim extends Scene {
   private soundToggle!: Phaser.GameObjects.Container;
   private soundIcon!: Phaser.GameObjects.Text;
 
-  // --- DEV TOOLS (remove before submission) ---
-  private devToggle!: Phaser.GameObjects.Container;
-  private devPanel!: Phaser.GameObjects.Container;
-  private devOpen = false;
+  /** Gate for mod-only client UI; set from MachineStateResponse.isModerator. */
+  private isModerator = false;
 
   // particles
   private dust!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -258,14 +223,13 @@ export class MachineSim extends Scene {
     this.ghostLayer = this.add.container(0, 0);
     this.fxLayer = this.add.container(0, 0);
     this.guide = this.add.graphics();
-    this.physViz = this.add.graphics().setDepth(50).setVisible(false); // dev physics overlay
 
     this.marbleShadow = this.add.ellipse(SPAWN.x, SPAWN.y + MARBLE_RADIUS, MARBLE_RADIUS * 2.2, MARBLE_RADIUS * 0.9, 0x000000, 0.35);
     this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
     this.marbleBaseScale = this.marble.scaleY;
 
-    // seedGfx (blueprint terrain) sits below player parts; physViz above all in-world.
-    this.world.add([this.seedGfx, this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer, this.physViz]);
+    // seedGfx (blueprint terrain) sits below player parts.
+    this.world.add([this.seedGfx, this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer]);
 
     for (let i = 0; i < 18; i++) {
       const t = this.add.image(0, 0, TEX.marble).setVisible(false);
@@ -283,7 +247,6 @@ export class MachineSim extends Scene {
     this.setupChips();
     this.setupActionButtons();
     this.setupSoundToggle();
-    this.setupDevPanel();
 
     this.refreshLayout();
     this.scale.on('resize', () => this.refreshLayout());
@@ -299,22 +262,6 @@ export class MachineSim extends Scene {
       (_p: Phaser.Input.Pointer, _over: Phaser.GameObjects.GameObject[], dx: number, dy: number) =>
         this.onWheel(dx, dy)
     );
-    // DEV: 'H' toggles the hit-area visualizer.
-    if (DEV_HITVIZ) {
-      this.input.keyboard?.on('keydown-H', () => {
-        this.hitVizOn = !this.hitVizOn;
-        this.hitViz.setVisible(this.hitVizOn);
-        this.hitVizText.setVisible(this.hitVizOn);
-        if (!this.hitVizOn) this.hitViz.clear();
-      });
-    }
-    if (DEV_PHYSVIZ) {
-      this.input.keyboard?.on('keydown-P', () => {
-        this.physVizOn = !this.physVizOn;
-        this.physViz.setVisible(this.physVizOn);
-        if (!this.physVizOn) this.physViz.clear();
-      });
-    }
     // Esc cancels placement (desktop).
     this.input.keyboard?.on('keydown-ESC', () => {
       if (this.machine.selected) this.cancelPlacement();
@@ -602,14 +549,9 @@ export class MachineSim extends Scene {
     });
   }
 
-  /** fetch() wrapper that logs request duration when DEV_PERF is on. */
+  /** Central fetch() wrapper for all server calls (single seam for retries/logging). */
   private async timedFetch(url: string, opts?: RequestInit): Promise<Response> {
-    const t0 = performance.now();
-    try {
-      return await fetch(url, opts);
-    } finally {
-      if (DEV_PERF) console.log(`[fetch] ${url} ${(performance.now() - t0).toFixed(0)}ms`);
-    }
+    return fetch(url, opts);
   }
 
   /** True when the board has reached its per-level capacity. */
@@ -618,6 +560,8 @@ export class MachineSim extends Scene {
   }
 
   private updateHud(): void {
+    // Keep the mod-only-UI gate in sync with the latest authoritative state.
+    this.isModerator = this.state?.isModerator ?? this.isModerator;
     // Left chip: this player's one-part-per-day placement status.
     const placed = this.state?.hasPlacedToday ?? false;
     this.pointsChipText
@@ -685,13 +629,6 @@ export class MachineSim extends Scene {
    */
   private checkTweenLeak(): void {
     this.tweenLeakFrame++;
-    if (DEV_PERF && this.tweenLeakFrame % 15 === 0) {
-      const active = this.tweens.getTweens().length;
-      const fps = Math.round(this.game.loop.actualFps);
-      this.perfText.setText(
-        `FPS ${fps} · in→handler ${this.lastInputLatency.toFixed(0)}ms · tweens ${active}`
-      );
-    }
     if (this.tweenLeakFrame % 240 !== 0) return;
     const active = this.tweens.getTweens().length;
     if (active > 400) {
@@ -699,135 +636,6 @@ export class MachineSim extends Scene {
         `[MachineSim] TWEEN LEAK: ${active} active tweens — a part view was destroyed with root.destroy() instead of view.destroy(). This starves input.`
       );
     }
-  }
-
-  /**
-   * DEV hit-area visualizer. Walks the display list for every object with an
-   * enabled Rectangle hit area, transforms its hit-rect into screen space and
-   * draws it. Colors encode the failure modes we're hunting:
-   *  - cyan   = live, on-screen interactive rect (normal)
-   *  - orange = interactive but NOT rendered (hidden/alpha-0 or hidden ancestor)
-   *             — a phantom hit area that still eats taps (input-starvation bug)
-   *  - magenta (thick) = its AABB overlaps another live rect — competing hit
-   *             targets, where hit-test order decides who wins the tap.
-   * Redrawn every frame so panel slides / tray scroll stay accurate.
-   */
-
-  /**
-   * DEV physics-ghost overlay: draw every sim body over the board (in world
-   * space) so a physics/visual mismatch is visible on sight. RED = solid
-   * collision body (must have a visual twin — the marble bounces off these);
-   * CYAN = force/teleport zone (no collision). Uses the exact same inputs as a
-   * run: buildRunLevel(level, placed, ghost) → levelBodies.
-   */
-  private drawPhysViz(): void {
-    const g = this.physViz;
-    g.clear();
-    const level = getLevel(this.state?.level ?? 1);
-    const runLevel = buildRunLevel(level, this.state?.parts ?? [], this.ghostAsPlaced() ?? undefined);
-    for (const b of levelBodies(runLevel)) {
-      const color = b.solid ? 0xff3b3b : 0x00e5ff;
-      g.lineStyle(b.solid ? 2 : 1, color, b.solid ? 0.9 : 0.5);
-      if (b.shape === 'circle') {
-        g.strokeCircle(b.x, b.y, b.r);
-      } else {
-        const hw = b.w / 2;
-        const hh = b.h / 2;
-        const cos = Math.cos(b.angle);
-        const sin = Math.sin(b.angle);
-        const pts = [
-          [-hw, -hh],
-          [hw, -hh],
-          [hw, hh],
-          [-hw, hh],
-        ].map(([lx, ly]) => new Phaser.Math.Vector2(b.x + lx! * cos - ly! * sin, b.y + lx! * sin + ly! * cos));
-        g.strokePoints(pts, true, true);
-      }
-    }
-  }
-
-  private drawHitViz(): void {
-    const g = this.hitViz;
-    g.clear();
-
-    type Hit = { pts: Phaser.Math.Vector2[]; minX: number; minY: number; maxX: number; maxY: number; rendered: boolean; overlap: boolean };
-    const hits: Hit[] = [];
-    const mat = new Phaser.GameObjects.Components.TransformMatrix();
-
-    const walk = (obj: Phaser.GameObjects.GameObject, ancestorsVisible: boolean): void => {
-      const any = obj as unknown as {
-        input?: Phaser.Types.Input.InteractiveObject;
-        visible?: boolean;
-        alpha?: number;
-        list?: Phaser.GameObjects.GameObject[];
-        displayOriginX?: number;
-        displayOriginY?: number;
-        getWorldTransformMatrix?: (t?: Phaser.GameObjects.Components.TransformMatrix) => Phaser.GameObjects.Components.TransformMatrix;
-      };
-      const selfVisible = ancestorsVisible && any.visible !== false && (any.alpha ?? 1) > 0;
-      const hitArea = any.input?.hitArea as Phaser.Geom.Rectangle | undefined;
-      if (any.input?.enabled && hitArea instanceof Phaser.Geom.Rectangle && any.getWorldTransformMatrix) {
-        any.getWorldTransformMatrix(mat);
-        // Phaser's hit-test adds displayOrigin to the local pointer before the
-        // hitArea test, so the region actually tested is the hitArea translated
-        // by -displayOrigin (in the object's position-centered local space).
-        // Subtract it here so the drawn rect is the TRUE tappable region — not
-        // the raw hitArea, which would hide exactly the offset bug we hunt.
-        const dox = any.displayOriginX ?? 0;
-        const doy = any.displayOriginY ?? 0;
-        const corners: [number, number][] = [
-          [hitArea.x - dox, hitArea.y - doy],
-          [hitArea.x + hitArea.width - dox, hitArea.y - doy],
-          [hitArea.x + hitArea.width - dox, hitArea.y + hitArea.height - doy],
-          [hitArea.x - dox, hitArea.y + hitArea.height - doy],
-        ];
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        const pts = corners.map(([x, y]) => {
-          const v = mat.transformPoint(x, y, new Phaser.Math.Vector2()) as Phaser.Math.Vector2;
-          minX = Math.min(minX, v.x);
-          minY = Math.min(minY, v.y);
-          maxX = Math.max(maxX, v.x);
-          maxY = Math.max(maxY, v.y);
-          return v;
-        });
-        hits.push({ pts, minX, minY, maxX, maxY, rendered: selfVisible, overlap: false });
-      }
-      if (any.list) for (const child of any.list) walk(child, selfVisible);
-    };
-    for (const child of this.children.list) walk(child, true);
-
-    // AABB overlap flags among on-screen rects only.
-    let overlapCount = 0;
-    for (const a of hits) {
-      if (!a.rendered) continue;
-      for (const b of hits) {
-        if (a === b || !b.rendered) continue;
-        if (a.minX < b.maxX && a.maxX > b.minX && a.minY < b.maxY && a.maxY > b.minY) {
-          a.overlap = true;
-          break;
-        }
-      }
-    }
-
-    let phantom = 0;
-    for (const h of hits) {
-      let color = 0x00e5ff; // cyan: normal
-      let width = 1;
-      if (!h.rendered) {
-        color = 0xff9500; // orange: phantom hit area
-        phantom++;
-      } else if (h.overlap) {
-        color = 0xff2bd6; // magenta: overlapping live targets
-        width = 2;
-        overlapCount++;
-      }
-      g.lineStyle(width, color, 0.9);
-      g.fillStyle(color, 0.08);
-      g.fillPoints(h.pts, true);
-      g.strokePoints(h.pts, true, true);
-    }
-
-    this.hitVizText.setText(`HITVIZ(H) ${hits.length} rects · ${overlapCount} overlapping · ${phantom} phantom`);
   }
 
   private showToast(msg: string): void {
@@ -1543,8 +1351,6 @@ export class MachineSim extends Scene {
     this.updateChips();
     this.updateBanner();
     this.checkTweenLeak();
-    if (this.hitVizOn) this.drawHitViz();
-    if (this.physVizOn) this.drawPhysViz();
     if (!this.playing) return;
 
     let eff = delta;
@@ -1636,21 +1442,6 @@ export class MachineSim extends Scene {
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_PANEL)
       .setVisible(false);
-
-    // DEV perf overlay (top-left, below HUD): FPS + input→handler latency.
-    this.perfText = this.add
-      .text(10, HUD_H + 26, '', { fontFamily: 'monospace', fontSize: '11px', color: '#7CFC00', backgroundColor: '#000000aa', padding: { x: 4, y: 2 } })
-      .setOrigin(0, 0)
-      .setDepth(DEPTH_PANEL + 2)
-      .setVisible(DEV_PERF);
-
-    // DEV hit-area visualizer overlay: highest depth so it draws over everything.
-    this.hitViz = this.add.graphics().setDepth(DEPTH_PANEL + 50).setVisible(this.hitVizOn);
-    this.hitVizText = this.add
-      .text(10, HUD_H + 44, '', { fontFamily: 'monospace', fontSize: '10px', color: '#00e5ff', backgroundColor: '#000000cc', padding: { x: 4, y: 2 } })
-      .setOrigin(0, 0)
-      .setDepth(DEPTH_PANEL + 51)
-      .setVisible(this.hitVizOn);
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
@@ -1769,62 +1560,11 @@ export class MachineSim extends Scene {
     }
   }
 
-  // --- DEV TOOLS (remove before submission) --------------------------------
-  // A 🛠 toggle in the HUD corner expanding to Reset placement / Clear board,
-  // hitting the moderator-guarded /api/dev/* endpoints for fast iteration.
-
-  private setupDevPanel(): void {
-    const bg = this.add.circle(0, 0, 18, COLORS.panel, 0.95).setStrokeStyle(1, COLORS.steelDark);
-    const icon = this.add.text(0, 0, '🛠', { fontSize: '18px' }).setOrigin(0.5);
-    this.devToggle = this.add.container(0, 0, [bg, icon]).setDepth(DEPTH_PANEL + 1);
-    this.devToggle.setSize(44, 44);
-    // Top-left origin hit area (see makeButton): Phaser adds displayOrigin, so a
-    // centered rect would leave only a quadrant of the 🛠 toggle tappable.
-    this.devToggle.setInteractive(new Phaser.Geom.Rectangle(0, 0, 44, 44), Phaser.Geom.Rectangle.Contains);
-    this.devToggle.on('pointerdown', () => this.toggleDevPanel()); // fire on down (slop-immune)
-
-    const reset = this.makeButton('Reset placement', 132, 40, COLORS.portalB, () => void this.runDevAction('reset-placement'));
-    const clear = this.makeButton('Clear board', 132, 40, COLORS.red, () => void this.runDevAction('clear-board'));
-    reset.container.setPosition(0, 0);
-    clear.container.setPosition(0, 46);
-    this.devPanel = this.add
-      .container(0, 0, [reset.container, clear.container])
-      .setDepth(DEPTH_PANEL + 1)
-      .setVisible(false);
-    this.setGroupInteractive(this.devPanel, false); // hidden at start — no phantom hit areas
-  }
-
-  private toggleDevPanel(): void {
-    this.devOpen = !this.devOpen;
-    this.devPanel.setVisible(this.devOpen);
-    this.setGroupInteractive(this.devPanel, this.devOpen);
-  }
-
-  private async runDevAction(action: 'reset-placement' | 'clear-board'): Promise<void> {
-    try {
-      const res = await this.timedFetch(`/api/dev/${action}`, { method: 'POST' });
-      if (res.status === 403) {
-        this.showToast('dev: moderators only');
-        return;
-      }
-      if (!res.ok) {
-        this.showToast('dev: action failed');
-        return;
-      }
-      this.showToast(action === 'reset-placement' ? 'dev: placement reset' : 'dev: board cleared');
-      await this.loadState(); // re-fetch machine-state so the scene updates now
-      if (this.machine.selected) this.evaluateGhost();
-    } catch (err) {
-      console.error(`dev ${action} failed:`, err);
-      this.showToast('dev: action failed (server?)');
-    }
-  }
-
   /**
    * Two floating chips (✓ confirm, ✕ cancel) that appear beside the selected
-   * part at rest and follow it. Grouped so setGroupInteractive can gate them and
-   * the DEV miss-logger covers them (each chip registers like a button). A small
-   * cost/validity readout floats with them.
+   * part at rest and follow it. Grouped so setGroupInteractive can gate them
+   * (each chip registers like a button). A small cost/validity readout floats
+   * with them.
    */
   private setupChips(): void {
     this.confirmChip = this.makeChip('✓', COLORS.green, 'confirm', () => void this.confirmPlacement());
@@ -1842,8 +1582,8 @@ export class MachineSim extends Scene {
 
   /**
    * A 44px circular action chip. Fires on pointerDOWN (slop-immune, like every
-   * button) with a top-left-origin hit area, registers in `buttons` so the DEV
-   * miss-logger covers it, and stamps lastButtonFireAt.
+   * button) with a top-left-origin hit area and registers in `buttons` for group
+   * show/hide bookkeeping.
    */
   private makeChip(icon: string, fill: number, label: string, onClick: () => void): Phaser.GameObjects.Container {
     const bg = this.add.circle(0, 0, 20, fill, 1).setStrokeStyle(2, COLORS.bgDeep);
@@ -1855,7 +1595,6 @@ export class MachineSim extends Scene {
     c.setInteractive(new Phaser.Geom.Rectangle(0, 0, HANDLE_HIT, HANDLE_HIT), Phaser.Geom.Rectangle.Contains);
     c.on('pointerdown', () => {
       if (c.getData('enabled') === false) return;
-      this.lastButtonFireAt = performance.now();
       c.setScale(0.9);
       onClick();
     });
@@ -1898,7 +1637,6 @@ export class MachineSim extends Scene {
     container.on('pointerdown', () => {
       press(true);
       if (container.getData('enabled') === false) return;
-      this.lastButtonFireAt = performance.now(); // for the DEV miss-logger
       onClick();
     });
     container.on('pointerup', () => press(false));
@@ -1908,39 +1646,11 @@ export class MachineSim extends Scene {
   }
 
   /**
-   * DEV: if a pointerdown lands inside a visible, enabled button's visual bounds
-   * but no button handler fires within 200ms, warn — so any future hit-area or
-   * routing regression self-diagnoses instead of silently eating taps. Called at
-   * the very top of onPointerDown (before its early returns).
-   */
-  private logButtonMissIfAny(p: Phaser.Input.Pointer): void {
-    if (!DEV_PERF) return;
-    const downX = p.x;
-    const downY = p.y;
-    for (const c of this.buttons) {
-      if (c.getData('enabled') === false || !c.visible || c.parentContainer?.visible === false) continue;
-      const b = c.getBounds();
-      if (!b.contains(downX, downY)) continue;
-      const label = c.getData('label') as string;
-      const downAt = performance.now();
-      this.time.delayedCall(200, () => {
-        if (this.lastButtonFireAt >= downAt - 5) return; // a button fired for this press
-        const ap = this.input.activePointer;
-        const dd = Math.hypot(ap.x - downX, ap.y - downY);
-        console.warn(
-          `[MachineSim] BUTTON MISS: "${label}" pressed at (${downX.toFixed(0)},${downY.toFixed(0)}) but no handler fired within 200ms (pointer moved ${dd.toFixed(1)}px).`
-        );
-      });
-      return; // topmost matching button only
-    }
-  }
-
-  /**
    * Toggle the hit areas of every interactive descendant of a show/hide-able
    * group, so a hidden (or sliding-away) panel never swallows a tap meant for
    * the tray/buttons beneath it. Call with `false` when the group hides and
    * `true` when it shows — symmetric with visibility. Covers the place panel
-   * and dev panel (the tray has no interactive children).
+   * and chip group (the tray has no interactive children).
    */
   private setGroupInteractive(root: Phaser.GameObjects.Container, enabled: boolean): void {
     const walk = (obj: Phaser.GameObjects.GameObject): void => {
@@ -1959,10 +1669,6 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
-    // DEV: measure browser-event → handler latency (reveals input starvation).
-    if (DEV_PERF && p.event) this.lastInputLatency = performance.now() - p.event.timeStamp;
-    this.logButtonMissIfAny(p);
-
     // SELECTED: the handle and chips have their own handlers; a press on/near the
     // body grabs it to move; a press on empty board (valid ghost) confirms on up.
     if (this.machine.selected) {
@@ -2234,10 +1940,6 @@ export class MachineSim extends Scene {
     this.dayChipText.setPosition(width - 16, HUD_H / 2);
     this.bannerText.setPosition(width / 2, HUD_H + 3);
     this.toast.setPosition(width / 2, HUD_H + 30);
-
-    // DEV TOOLS (remove before submission): 🛠 toggle + panel, top-right corner.
-    this.devToggle.setPosition(width - 26, HUD_H + 26);
-    this.devPanel.setPosition(width - 82, HUD_H + 64);
 
     // Action buttons row (just above the tray). The mute toggle tucks into the
     // bottom-left corner of this row — a thumb-friendly HUD corner clear of the

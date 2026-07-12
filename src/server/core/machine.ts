@@ -1,8 +1,7 @@
-import { redis } from '@devvit/web/server';
+import { redis, reddit, context } from '@devvit/web/server';
 import type { PlacedPart } from '../../shared/placement';
 import { getLevel } from '../../shared/sim/levels';
 import type { MachineStateResponse } from '../../shared/api';
-import { utcDayKey } from '../../shared/day';
 
 // --- Redis key layout ----------------------------------------------------
 // Placements are day-keyed but the board is CUMULATIVE: a per-post `days` index
@@ -105,15 +104,35 @@ export async function setLevelNumber(postId: string, n: number): Promise<void> {
   await redis.set(levelKey(postId), String(n));
 }
 
+/**
+ * True if the current request's user moderates this subreddit — the single
+ * source for the `isModerator` gate on mod-only client UI. Best-effort: any API
+ * hiccup or missing context resolves to false, so a lookup failure never grants
+ * mod affordances.
+ */
+export async function currentUserIsModerator(): Promise<boolean> {
+  try {
+    const { subredditName } = context;
+    const username = await reddit.getCurrentUsername();
+    if (!subredditName || !username) return false;
+    const mods = await reddit.getModerators({ subredditName, username });
+    const list = await mods.all();
+    return list.some((m) => m.username === username);
+  } catch {
+    return false;
+  }
+}
+
 export async function buildMachineState(
   postId: string,
   day: string,
   userId: string
 ): Promise<MachineStateResponse> {
-  const [parts, placed, levelNum] = await Promise.all([
+  const [parts, placed, levelNum, isModerator] = await Promise.all([
     getAllParts(postId), // cumulative board across all days
     hasPlacedToday(postId, day, userId),
     getLevelNumber(postId),
+    currentUserIsModerator(),
   ]);
   return {
     type: 'machine-state',
@@ -123,46 +142,8 @@ export async function buildMachineState(
     parts,
     hasPlacedToday: placed,
     maxParts: getLevel(levelNum).maxParts,
+    isModerator,
   };
-}
-
-// --- DEV TOOLS (remove before submission) --------------------------------
-// Convenience resets so placement can be tested repeatedly without waiting for
-// the daily rollover. Not part of the real game economy.
-
-/** Reset one user's placement for the day so they can place again (dev). */
-export async function resetUserPlacement(
-  postId: string,
-  day: string,
-  userId: string
-): Promise<void> {
-  await redis.del(placedKey(postId, day, userId));
-}
-
-/**
- * Every Redis key holding this post's board across the given days — used for a
- * full wipe. Pure (no I/O) so it can be unit-tested.
- */
-export function postBoardKeys(postId: string, days: string[]): string[] {
-  const keys = [officialRunKey(postId), daysKey(postId)];
-  for (const day of days) {
-    keys.push(partsKey(postId, day), seqKey(postId, day));
-  }
-  return keys;
-}
-
-/**
- * Wipe the WHOLE post: every day's parts hash + id counter, plus the
- * official-run keyframes and the day index. The old version deleted only
- * today's keys, so parts placed on other days — which the cumulative board
- * still renders — survived. Does not touch per-user placement flags (those
- * belong to the reset tool).
- */
-export async function clearBoard(postId: string): Promise<void> {
-  const days = await getDays(postId);
-  const today = utcDayKey();
-  const all = days.includes(today) ? days : [...days, today];
-  await redis.del(...postBoardKeys(postId, all));
 }
 
 /**
