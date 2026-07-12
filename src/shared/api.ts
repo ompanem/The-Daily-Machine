@@ -103,6 +103,12 @@ export type MachineVersionResponse = {
   lastPartId: string | null;
 };
 
+/** Per-user sound preference (GET reads, POST `{ muted }` writes). */
+export type SoundPrefResponse = {
+  type: "sound-pref";
+  muted: boolean;
+};
+
 /** Body for POST /api/place-part. `x2`/`y2` are the portal exit endpoint. */
 export type PlacePartRequest = {
   type: string;

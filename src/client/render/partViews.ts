@@ -141,7 +141,7 @@ export function buildPartView(
       const reach = 118;
       const near = e.width / 2 - 4;
       const wedge = scene.add.graphics();
-      wedge.fillStyle(COLORS.portalB, 0.06);
+      wedge.fillStyle(COLORS.portalB, 0.16);
       wedge.beginPath();
       wedge.moveTo(near, -12);
       wedge.lineTo(near + reach, -46);
@@ -150,18 +150,38 @@ export function buildPartView(
       wedge.closePath();
       wedge.fillPath();
       coneC.add(wedge);
-      [0.5, 0.32, 0.17].forEach((a, ci) => {
-        const x = near + 22 + ci * 34;
-        const sy = 9 + ci * 13;
-        for (const oy of [-sy, 0, sy]) {
+      // Flowing chevrons: three rows of ">" arrows drifting outward along +x
+      // (the wind direction), fading as they reach the far edge, then looping.
+      // Pooled graphics + looping x/alpha tweens (same idea as the conveyor
+      // belt scroll and the wind streaks below) — no per-frame redraws. The
+      // cone rotates with the part, so local +x stays the fan's facing.
+      const CH_ROWS = [-26, 0, 26];
+      const CH_PER_ROW = 2; // kept low: looping tweens x (up to maxParts) fans
+      const CH_SPAN = reach - 24;
+      const CH_START = near + 12;
+      const CH_DUR = 1600;
+      CH_ROWS.forEach((oy, ri) => {
+        for (let k = 0; k < CH_PER_ROW; k++) {
           const ch = scene.add.graphics();
-          ch.lineStyle(2.5, COLORS.chalk, a);
+          ch.lineStyle(3, COLORS.chalk, 0.95);
           ch.beginPath();
-          ch.moveTo(x - 6, oy - 6);
-          ch.lineTo(x + 2, oy);
-          ch.lineTo(x - 6, oy + 6);
+          ch.moveTo(-7, -6);
+          ch.lineTo(2, 0);
+          ch.lineTo(-7, 6);
           ch.strokePath();
+          ch.setPosition(CH_START, oy);
           coneC.add(ch);
+          // Stagger by column so a steady stream flows down each row; outer
+          // rows lag slightly for a fanned-out feel.
+          loop({
+            targets: ch,
+            x: CH_START + CH_SPAN,
+            alpha: { from: 0.95, to: 0 },
+            duration: CH_DUR,
+            repeat: -1,
+            delay: (k * CH_DUR) / CH_PER_ROW + ri * 90,
+            ease: 'Sine.out',
+          });
         }
       });
       root.add(coneC);

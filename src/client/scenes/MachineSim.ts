@@ -26,11 +26,13 @@ import type {
   PlacePartResponse,
   DailyReportResponse,
   DailyRunReport,
+  SoundPrefResponse,
 } from '../../shared/api';
 import { COLORS, CSS, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
 import { buildPartView, type PartView } from '../render/partViews';
 import { PlacementMachine } from '../placement/machine';
+import { SFX } from '../audio/sound';
 
 const HUD_H = 46;
 const ACTION_H = 56;
@@ -204,6 +206,8 @@ export class MachineSim extends Scene {
   private costText!: Phaser.GameObjects.Text;
   private testBtn!: Btn;
   private officialBtn!: Btn;
+  private soundToggle!: Phaser.GameObjects.Container;
+  private soundIcon!: Phaser.GameObjects.Text;
 
   // --- DEV TOOLS (remove before submission) ---
   private devToggle!: Phaser.GameObjects.Container;
@@ -252,11 +256,15 @@ export class MachineSim extends Scene {
     this.setupTray();
     this.setupChips();
     this.setupActionButtons();
+    this.setupSoundToggle();
     this.setupDevPanel();
 
     this.refreshLayout();
     this.scale.on('resize', () => this.refreshLayout());
 
+    // Web Audio must be created/resumed inside a user gesture; every pointerdown
+    // is a cheap idempotent resume (no-op once running).
+    this.input.on('pointerdown', () => SFX.resume());
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onPointerDown(p));
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.onPointerMove(p));
     this.input.on('pointerup', (p: Phaser.Input.Pointer) => this.onPointerUp(p));
@@ -294,6 +302,7 @@ export class MachineSim extends Scene {
 
     void this.loadState();
     void this.loadDailyReport();
+    void this.loadSoundPref();
 
     // Multiplayer freshness: poll the cheap version signal so other players'
     // placements appear without a reload, plus an immediate check on tab focus.
@@ -471,7 +480,7 @@ export class MachineSim extends Scene {
       ...(part.x2 !== undefined ? { x2: part.x2 } : {}),
       ...(part.y2 !== undefined ? { y2: part.y2 } : {}),
     });
-    view.cone?.setAlpha(0.32); // fainter force-zone cone on placed fans
+    view.cone?.setAlpha(0.45); // fainter than the ghost, still readable at a glance
     this.partsLayer.add(view.root);
     this.placedViews.push({
       view,
@@ -1061,6 +1070,7 @@ export class MachineSim extends Scene {
     const check = validatePlacement(req, this.placeCtx());
     if (!check.ok) {
       this.showToast(`can't place: ${check.reason}`);
+      SFX.refuse();
       return;
     }
 
@@ -1129,6 +1139,7 @@ export class MachineSim extends Scene {
     this.refreshTray();
     this.updateHud();
     this.showToast(msg);
+    SFX.refuse(); // gentle "nuh-uh" — the placement didn't stick
   }
 
   /** Thunk: the freshly placed part bounces in with a dust puff. */
@@ -1138,6 +1149,7 @@ export class MachineSim extends Scene {
     pv.view.root.setScale(1.35);
     this.tweens.add({ targets: pv.view.root, scale: 1, duration: 260, ease: 'Back.out' });
     this.dust.explode(10, placed.x, placed.y);
+    SFX.place(); // soft "thunk" on set-down
   }
 
   // ======================================================================
@@ -1211,6 +1223,7 @@ export class MachineSim extends Scene {
     this.accumulator = 0;
     this.playing = true;
     this.playOutcome = outcome;
+    SFX.whoosh(); // the marble is off — rising whoosh as the run starts
     for (const pv of this.placedViews) {
       pv.cooldown = 0;
       pv.triggered = false;
@@ -1250,6 +1263,8 @@ export class MachineSim extends Scene {
       if (pv.type === 'trampoline') {
         pv.view.trigger();
         this.squashMarble();
+        // Pitch the boing by how fast the marble hit (world units/frame → 0..1).
+        SFX.boing(Math.min(1, this.marbleSpeed() / 12));
       } else if (pv.type === 'anvil' && !pv.triggered && my > pv.y) {
         pv.view.trigger();
         pv.triggered = true;
@@ -1265,6 +1280,7 @@ export class MachineSim extends Scene {
   private celebrateGoal(x: number, y: number): void {
     this.confetti.explode(60, x, y);
     this.tweens.add({ targets: this.goalGlow, scale: this.goalGlow.scale * 1.6, duration: 250, yoyo: true });
+    SFX.goal(); // small ascending arpeggio
   }
 
   private triggerFailure(x: number, y: number): void {
@@ -1275,6 +1291,15 @@ export class MachineSim extends Scene {
     const ring = this.add.circle(x, y, MARBLE_RADIUS, 0x000000, 0).setStrokeStyle(4, COLORS.red);
     this.fxLayer.add(ring);
     this.tweens.add({ targets: ring, scale: 3, alpha: 0, duration: 600, onComplete: () => ring.destroy() });
+    SFX.fail(); // muted descending tone
+  }
+
+  /** Marble speed at the current frame, in world units per frame (for SFX pitch). */
+  private marbleSpeed(): number {
+    const a = this.keyframes[this.frame];
+    const b = this.keyframes[this.frame - 1];
+    if (!a || !b) return 0;
+    return Math.hypot(a.x - b.x, a.y - b.y);
   }
 
   private dist2(ax: number, ay: number, bx: number, by: number): number {
@@ -1496,6 +1521,50 @@ export class MachineSim extends Scene {
     this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 12, 0x8a5cff, () => void this.runOfficial());
     this.testBtn.container.setDepth(DEPTH_ACTION);
     this.officialBtn.container.setDepth(DEPTH_ACTION);
+  }
+
+  /**
+   * A small 🔈/🔇 mute toggle in the HUD corner. Reflects SFX.isMuted(); tapping
+   * flips it, plays a confirmation tick, and persists per-user (server-side).
+   */
+  private setupSoundToggle(): void {
+    const bg = this.add.circle(0, 0, 18, COLORS.panel, 0.95).setStrokeStyle(1, COLORS.steelDark);
+    this.soundIcon = this.add.text(0, 0, '🔈', { fontSize: '16px' }).setOrigin(0.5);
+    this.soundToggle = this.add.container(0, 0, [bg, this.soundIcon]).setDepth(DEPTH_PANEL + 1);
+    this.soundToggle.setSize(44, 44);
+    // Top-left origin hit area (see makeButton): Phaser adds displayOrigin, so a
+    // centered rect would leave only a quadrant tappable.
+    this.soundToggle.setInteractive(new Phaser.Geom.Rectangle(0, 0, 44, 44), Phaser.Geom.Rectangle.Contains);
+    this.soundToggle.on('pointerdown', () => this.toggleSound());
+    this.refreshSoundIcon();
+  }
+
+  private refreshSoundIcon(): void {
+    this.soundIcon.setText(SFX.isMuted() ? '🔇' : '🔈').setAlpha(SFX.isMuted() ? 0.6 : 1);
+  }
+
+  private toggleSound(): void {
+    SFX.resume(); // this tap is a user gesture — unlock audio if it wasn't yet
+    const muted = SFX.toggleMuted();
+    this.refreshSoundIcon();
+    if (!muted) SFX.tick(); // audible confirmation only when turning sound ON
+    void this.timedFetch('/api/sound-pref', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ muted }),
+    }).catch(() => {}); // best-effort; a failed persist just won't survive reload
+  }
+
+  private async loadSoundPref(): Promise<void> {
+    try {
+      const res = await this.timedFetch('/api/sound-pref');
+      if (!res.ok) return;
+      const data = (await res.json()) as SoundPrefResponse;
+      SFX.setMuted(data.muted);
+      this.refreshSoundIcon();
+    } catch {
+      /* preference is non-critical — default to unmuted */
+    }
   }
 
   // --- DEV TOOLS (remove before submission) --------------------------------
@@ -1725,7 +1794,10 @@ export class MachineSim extends Scene {
       this.pendingCardType = type;
     } else {
       // Pressed a card while ineligible → say why; else empty tray → scroll.
-      if (type) this.showToast(this.placeBlockedReason());
+      if (type) {
+        this.showToast(this.placeBlockedReason());
+        SFX.refuse();
+      }
       this.inputMode = 'trayScroll';
     }
   }
@@ -1902,6 +1974,7 @@ export class MachineSim extends Scene {
     this.tweens.killTweensOf(this.handle);
     this.handle.setScale(1);
     this.tweens.add({ targets: this.handle, scale: 1.35, duration: 70, yoyo: true, ease: 'Quad.out' });
+    SFX.tick(); // tiny click at each 15° detent
   }
 
   /** Shortest signed angular difference a-b, in (-π, π]. */
@@ -1964,10 +2037,13 @@ export class MachineSim extends Scene {
     this.devToggle.setPosition(width - 26, HUD_H + 26);
     this.devPanel.setPosition(width - 82, HUD_H + 64);
 
-    // Action buttons row (just above the tray).
+    // Action buttons row (just above the tray). The mute toggle tucks into the
+    // bottom-left corner of this row — a thumb-friendly HUD corner clear of the
+    // centered TEST/OFFICIAL buttons.
     const actionY = height - TRAY_H - ACTION_H / 2;
     this.testBtn.container.setPosition(width / 2 - 72, actionY);
     this.officialBtn.container.setPosition(width / 2 + 72, actionY);
+    this.soundToggle.setPosition(26, actionY);
 
     // Tray band along the bottom. Cards are children of trayContent (at
     // trayBaseY); only their x is laid out here — y (lift) is set on selection.

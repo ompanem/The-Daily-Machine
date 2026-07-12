@@ -10,6 +10,7 @@ import type {
   MachineStateResponse,
   MachineVersionResponse,
   DailyReportResponse,
+  SoundPrefResponse,
 } from '../../shared/api';
 import { getReport, officialRunRecord, simulateOfficial } from '../core/dailyRun';
 import { previousUtcDayKey } from '../../shared/day';
@@ -259,6 +260,28 @@ api.post('/place-part', async (c) => {
   const state = await buildMachineState(postId, day, userId);
 
   return c.json<PlacePartResponse>({ type: 'place-part', status: 'ok', placed, state });
+});
+
+// --- Sound preference (per user) -----------------------------------------
+// A single boolean mute flag persisted per user in Redis (no localStorage —
+// the webview sandbox doesn't reliably keep it). Not post-scoped so the
+// preference follows the user across posts.
+
+const soundPrefKey = (userId: string): string => `sound-muted:${userId}`;
+
+api.get('/sound-pref', async (c) => {
+  const { userId } = context;
+  if (!userId) return c.json<SoundPrefResponse>({ type: 'sound-pref', muted: false });
+  const stored = await redis.get(soundPrefKey(userId));
+  return c.json<SoundPrefResponse>({ type: 'sound-pref', muted: stored === '1' });
+});
+
+api.post('/sound-pref', async (c) => {
+  const { userId } = context;
+  const body = await c.req.json<{ muted?: boolean }>();
+  const muted = body.muted === true;
+  if (userId) await redis.set(soundPrefKey(userId), muted ? '1' : '0');
+  return c.json<SoundPrefResponse>({ type: 'sound-pref', muted });
 });
 
 // --- DEV TOOLS (remove before submission) --------------------------------
