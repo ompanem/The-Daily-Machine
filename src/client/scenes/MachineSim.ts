@@ -15,8 +15,9 @@ import {
   buildRunLevel,
   seedForDay,
   levelBodies,
+  partBodies,
 } from '../../shared/sim';
-import { LAUNCH_PARTS, PART_CATALOG, isPlaceableType, type PlaceablePartType } from '../../shared/catalog';
+import { LAUNCH_PARTS, PART_CATALOG, type PlaceablePartType } from '../../shared/catalog';
 import { type PlacedPart } from '../../shared/placement';
 import { validatePlacement, type PlacementContext } from '../../shared/economy';
 import type {
@@ -71,6 +72,10 @@ const TRAY_EDGE = 8; // left/right content padding
 const DEPTH_ACTION = 8;
 const DEPTH_PANEL = 20;
 
+// Bright blueprint cyan for fixed level terrain (seedParts) — reads as drawn ON
+// the blueprint grid, unmistakably distinct from the brass player parts.
+const BLUEPRINT = 0x5cc8ff;
+
 // DEV TOOLS (remove before submission): perf overlay (FPS + input→handler
 // latency) and per-fetch duration logging, to diagnose input latency.
 const DEV_PERF = true;
@@ -109,10 +114,9 @@ export class MachineSim extends Scene {
   private trailLayer!: Phaser.GameObjects.Container;
   private ghostLayer!: Phaser.GameObjects.Container;
   private fxLayer!: Phaser.GameObjects.Container;
-  /** Fixed level scaffolding (seedParts) — simulated AND now rendered here. */
-  private seedLayer!: Phaser.GameObjects.Container;
-  private seedViews: PartView[] = [];
-  private seedLevel = -1; // level whose seedParts are currently rendered
+  /** Fixed level scaffolding (seedParts) drawn as blueprint terrain (not parts). */
+  private seedGfx!: Phaser.GameObjects.Graphics;
+  private seedLevel = -1; // level whose seedParts are currently drawn
   private marble!: Phaser.GameObjects.Image;
   private marbleShadow!: Phaser.GameObjects.Ellipse;
   private marbleBaseScale = 1;
@@ -244,7 +248,7 @@ export class MachineSim extends Scene {
     this.world = this.add.container(0, 0);
     this.setupBoard();
 
-    this.seedLayer = this.add.container(0, 0);
+    this.seedGfx = this.add.graphics(); // blueprint terrain (seedParts)
     this.trailLayer = this.add.container(0, 0);
     this.partsLayer = this.add.container(0, 0);
     this.ghostLayer = this.add.container(0, 0);
@@ -256,8 +260,8 @@ export class MachineSim extends Scene {
     this.marble = this.add.image(SPAWN.x, SPAWN.y, TEX.marble).setDisplaySize(MARBLE_RADIUS * 2, MARBLE_RADIUS * 2);
     this.marbleBaseScale = this.marble.scaleY;
 
-    // seedLayer sits below player parts (scaffolding); physViz above everything in-world.
-    this.world.add([this.seedLayer, this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer, this.physViz]);
+    // seedGfx (blueprint terrain) sits below player parts; physViz above all in-world.
+    this.world.add([this.seedGfx, this.trailLayer, this.partsLayer, this.guide, this.ghostLayer, this.marbleShadow, this.marble, this.fxLayer, this.physViz]);
 
     for (let i = 0; i < 18; i++) {
       const t = this.add.image(0, 0, TEX.marble).setVisible(false);
@@ -504,36 +508,68 @@ export class MachineSim extends Scene {
   }
 
   /**
-   * Render the current level's fixed scaffolding (seedParts). buildRunLevel
-   * feeds these into every sim (test AND official), so they collide with the
-   * marble — they MUST be drawn or the marble appears to bounce off empty space.
-   * Each is scaled to its EXACT sim dimensions (which may differ from the catalog
-   * default, e.g. seed ramps are 180 wide vs the catalog's 160). Rebuilt only
-   * when the level changes.
+   * Draw the current level's fixed scaffolding (seedParts) as BLUEPRINT TERRAIN,
+   * not as parts. buildRunLevel feeds these into every sim, so they collide with
+   * the marble and MUST be drawn (else it "bounces off empty space") — but they
+   * are level geometry, not player placements, so they get a deliberately
+   * different visual language: cyan outline + diagonal hatch (drawn ON the
+   * blueprint grid), no brass palette, no animation, no author attribution, and
+   * exempt from the placed-part flash/land effects (they aren't PartViews).
+   * Rebuilt only when the level changes. Uses partBodies() so the outline is the
+   * marble's EXACT collision geometry.
    */
   private renderSeedParts(): void {
     const level = this.state?.level ?? 1;
     if (level === this.seedLevel) return; // already drawn for this level
     this.seedLevel = level;
-    for (const v of this.seedViews) v.destroy();
-    this.seedViews = [];
+    const g = this.seedGfx;
+    g.clear();
     for (const part of getLevel(level).seedParts) {
-      if (!isPlaceableType(part.kind)) continue; // e.g. 'bumper' has no sprite; skip
-      const type = part.kind;
-      const rotation = 'angle' in part ? part.angle : 0;
-      const view = buildPartView(this, type, { x: part.x, y: part.y, rotation });
-      // Stretch the sprite to the seed body's real width/height (catalog may differ).
-      const e = PART_CATALOG[type];
-      if ('width' in part && 'height' in part) {
-        view.root.setScale(part.width / e.width, part.height / e.height);
+      for (const b of partBodies(part)) {
+        if (!b.solid) continue; // scaffolding is solid terrain
+        if (b.shape === 'circle') {
+          g.fillStyle(BLUEPRINT, 0.08).fillCircle(b.x, b.y, b.r);
+          g.lineStyle(2, BLUEPRINT, 0.85).strokeCircle(b.x, b.y, b.r);
+        } else {
+          this.drawBlueprintRect(g, b.x, b.y, b.w, b.h, b.angle);
+        }
       }
-      // Dimmer than player parts so fixed level scaffolding reads as terrain
-      // (and, after Clear board, is obviously NOT a leftover placed part).
-      view.root.setAlpha(0.6);
-      view.cone?.setAlpha(0.25);
-      this.seedLayer.add(view.root);
-      this.seedViews.push(view);
     }
+  }
+
+  /**
+   * A rotated rect in blueprint style: translucent cyan fill, crisp cyan
+   * outline, and 45° hatch lines clipped to the rect (computed in the rect's
+   * local frame, then rotated into world space).
+   */
+  private drawBlueprintRect(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    w: number,
+    h: number,
+    angle: number
+  ): void {
+    const hw = w / 2;
+    const hh = h / 2;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const toWorld = (lx: number, ly: number): Phaser.Math.Vector2 =>
+      new Phaser.Math.Vector2(cx + lx * cos - ly * sin, cy + lx * sin + ly * cos);
+    const corners = [toWorld(-hw, -hh), toWorld(hw, -hh), toWorld(hw, hh), toWorld(-hw, hh)];
+
+    g.fillStyle(BLUEPRINT, 0.08).fillPoints(corners, true);
+    // 45° hatch: line y = x + c, clipped to x in [-hw,hw] and y in [-hh,hh].
+    g.lineStyle(1, BLUEPRINT, 0.32);
+    for (let c = -(hw + hh); c <= hw + hh; c += 13) {
+      const x0 = Math.max(-hw, -hh - c);
+      const x1 = Math.min(hw, hh - c);
+      if (x0 >= x1) continue;
+      const a = toWorld(x0, x0 + c);
+      const b = toWorld(x1, x1 + c);
+      g.lineBetween(a.x, a.y, b.x, b.y);
+    }
+    g.lineStyle(2, BLUEPRINT, 0.85).strokePoints(corners, true, true);
   }
 
   /** Build + register the view for one part (used by redraw and optimistic add). */
