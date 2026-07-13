@@ -200,6 +200,10 @@ export class MachineSim extends Scene {
   private toast!: Phaser.GameObjects.Text;
   private bannerText!: Phaser.GameObjects.Text;
   private hudBar!: Phaser.GameObjects.Graphics;
+  /** Moderator-only readout of the actual webview slot + board-fit decision, so a
+   *  hidden-iframe-dimension surprise (like the desktop crop) is diagnosable in
+   *  the live app without devtools. Gated by isModerator; invisible to players. */
+  private fitInfo!: Phaser.GameObjects.Text;
   private dailyReport: DailyRunReport | null = null;
   private nextRunUtc = 0;
   private lastBannerSec = -1;
@@ -588,6 +592,8 @@ export class MachineSim extends Scene {
   private updateHud(): void {
     // Keep the mod-only-UI gate in sync with the latest authoritative state.
     this.isModerator = this.state?.isModerator ?? this.isModerator;
+    this.fitInfo?.setVisible(this.isModerator); // mod-only board-fit diagnostics
+
     // Left chip: this player's one-part-per-day placement status.
     const placed = this.state?.hasPlacedToday ?? false;
     this.pointsChipText
@@ -1503,6 +1509,13 @@ export class MachineSim extends Scene {
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_PANEL)
       .setVisible(false);
+
+    // Mod-only board-fit diagnostics (see field doc); text set in refreshLayout.
+    this.fitInfo = this.add
+      .text(6, HUD_H + 2, '', { fontFamily: 'monospace', fontSize: '9px', color: '#7fd6ff', backgroundColor: '#0d1b2acc', padding: { x: 3, y: 1 } })
+      .setOrigin(0, 0)
+      .setDepth(DEPTH_PANEL + 5)
+      .setVisible(false);
   }
 
   private dayChipRight!: Phaser.GameObjects.Graphics;
@@ -2071,6 +2084,14 @@ export class MachineSim extends Scene {
     this.boardAreaH = fit.boardAreaH;
     this.boardInsetX = fit.insetX;
     const boardBottom = this.boardTop + this.boardAreaH;
+
+    // Mod-only readout of the ACTUAL slot the webview handed us + the fit decision.
+    const availH = Math.max(120, height - HUD_H - ACTION_H - this.trayH);
+    const edge = this.boardInsetX <= BOARD_INSET / 2 + 0.5;
+    const goalOnScreen = this.boardTop + GOAL.y * this.fitScale <= boardBottom + 0.5;
+    this.fitInfo.setText(
+      `${Math.round(width)}x${Math.round(height)} av${Math.round(availH)} tray${Math.round(this.trayH)} s${this.fitScale.toFixed(3)} ${edge ? 'EDGE' : 'GUT'} goal${goalOnScreen ? 'Y' : 'N'}`
+    );
 
     if (!this.playing) {
       this.cam = this.idleCam();

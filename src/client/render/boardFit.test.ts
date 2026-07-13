@@ -7,19 +7,27 @@ const HUD = 44;
 const ACTION = 50;
 const INSET = 6;
 const CAP = 720;
-// Tray height scales with the card size per breakpoint; these are the values the
-// scene computes (cardH + 2*8). Phone ~78+16=94, desktop 96*1.16→111+16=127.
-const TRAY_PHONE = 94;
-const TRAY_DESK = 127;
+// Tray height scales with the card size per breakpoint — mirror the scene's
+// computeTrayMetrics so each case uses the real reserved height for its width.
+function trayHeightForWidth(width: number): number {
+  const cardW = Math.min(Math.max(Math.floor((width - 6) / 5) - 6, 64), 96);
+  return Math.round(cardW * 1.16) + 8 * 2;
+}
+const th = trayHeightForWidth;
 
 type Case = { w: number; h: number; tray: number; label: string; edge?: boolean };
 const CASES: Case[] = [
-  { w: 1400, h: 900, tray: TRAY_DESK, label: 'wide desktop' },
-  { w: 1050, h: 950, tray: TRAY_DESK, label: 'desktop window' },
-  { w: 700, h: 950, tray: TRAY_DESK, label: 'reddit desktop webview (~700px)' },
-  { w: 375, h: 812, tray: TRAY_PHONE, label: 'tall phone', edge: true },
-  { w: 390, h: 844, tray: TRAY_PHONE, label: 'tall phone 2', edge: true },
-  { w: 375, h: 667, tray: TRAY_PHONE, label: 'short phone' },
+  { w: 1400, h: 900, tray: th(1400), label: 'wide desktop' },
+  { w: 1050, h: 950, tray: th(1050), label: 'desktop window' },
+  { w: 700, h: 950, tray: th(700), label: 'reddit desktop webview (~700px)' },
+  { w: 375, h: 812, tray: th(375), label: 'tall phone', edge: true },
+  { w: 390, h: 844, tray: th(390), label: 'tall phone 2', edge: true },
+  { w: 375, h: 667, tray: th(375), label: 'short phone' },
+  // Reported phone: the Reddit app iframe reports a SHORT slot (~390x620, board
+  // area only ~1.1x the width) — matched to the screenshot's ~0.70 board/viewport
+  // width ratio. Too short for edge-to-edge without cropping the goal, so the fit
+  // must show the whole board with side gutters.
+  { w: 390, h: 620, tray: th(390), label: 'reported phone webview (short iframe slot)' },
 ];
 
 describe('idle board fit — whole world always visible, nothing clipped', () => {
@@ -45,7 +53,22 @@ describe('idle board fit — whole world always visible, nothing clipped', () =>
   });
 
   it('the ~700px desktop webview no longer crops the goal (the regression)', () => {
-    const fit = computeBoardFit(700, 950, HUD, ACTION, TRAY_DESK, INSET, CAP);
+    const fit = computeBoardFit(700, 950, HUD, ACTION, th(700), INSET, CAP);
     expect(goalVisible(fit)).toBe(true);
+  });
+
+  it('reported phone (short iframe slot): whole board with gutters, goal protected', () => {
+    // At ~390x620 the board slot (after ~191px of HUD/actions/tray) is aspect
+    // ~0.91 — too wide for the 0.64 portrait world — so fit-to-height wins and the
+    // board is centered with side gutters. The whole board (incl. the goal) shows.
+    const fit = computeBoardFit(390, 620, HUD, ACTION, th(390), INSET, CAP);
+    expect(goalVisible(fit)).toBe(true);
+    expect(fit.insetX).toBeGreaterThan(INSET); // gutters, NOT edge-to-edge
+    // Documents the pre-regression trade-off: the OLD fill-to-width path would have
+    // set scale = (390-6)/1024 and pushed the goal off the bottom of this slot.
+    const oldScale = (390 - INSET) / 1024;
+    const oldGoalY = HUD + 1500 * oldScale;
+    const oldAvailH = 620 - HUD - ACTION - th(390);
+    expect(oldGoalY).toBeGreaterThan(HUD + oldAvailH); // old build cropped the goal here
   });
 });

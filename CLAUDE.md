@@ -166,6 +166,20 @@ highlights what broke and who placed it.
   now "👷 N today · count/cap" (distinct builders TODAY vs cumulative board
   fill); "🔒 board full · count/cap" when full. Dropped "engineers"/"parts" words
   to guarantee no wrap at 375px.
+- (MOBILE fit — NOT a bug, explained) Reported phone showed gutters not
+  edge-to-edge. Diagnosed via the screenshot's board/viewport width ratio (~0.70,
+  DPR-independent): the Reddit app IFRAME reports a SHORT slot (~390×620; board
+  area only ~1.1× width after ~191px HUD/actions/tray → board-slot aspect ~0.91 vs
+  portrait world 0.64). At that slot edge-to-edge is IMPOSSIBLE without cropping
+  the goal — the OLD fill-width build cropped it 134px (goal hidden behind the
+  tray matte; user didn't notice). min-fit correctly shows the whole board with
+  side gutters (goal protected). Game uses Phaser.Scale.RESIZE so scale.w/h = real
+  iframe CSS px. Added mod-only `fitInfo` readout (w×h/avail/tray/scale/EDGE|GUT/
+  goalY|N, isModerator-gated) to capture exact live dims, and boardFit.test.ts now
+  has the reported-phone case (390×620: whole board, gutters, goal visible + a
+  guard that the old path would have cropped). Tall phones (≥~790px slot @390)
+  still go edge-to-edge. To get edge-to-edge on the short slot you'd have to
+  overlay controls on the board (reclaim the ~191px) — a design change, not done.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless
