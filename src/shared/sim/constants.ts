@@ -54,6 +54,16 @@ export const SPAWN = { x: 120, y: 80 } as const;
 export const GOAL = { x: 880, y: 1050 } as const;
 export const GOAL_RADIUS = 44;
 
+/**
+ * World units BELOW the goal center that the idle fit keeps on-screen, so the
+ * WHOLE goal — basket rim (GOAL_RADIUS=44) plus its glow halo (~GOAL_RADIUS*1.5)
+ * and a few px of breathing room — is fully visible, not just the center point.
+ * (The desktop fit binds on this, not on GOAL.y.) Kept ≤ ~83 so the shortest
+ * real mobile slot (375x596, whole world ≈ y0..1133 shown) still renders it at
+ * full width without triggering a crop. Non-physical: render/fit only.
+ */
+export const GOAL_VIS_CLEARANCE = 72;
+
 /** Hard cap on simulated steps (~20s at 60Hz) so a run always terminates. */
 export const MAX_STEPS = Math.round(20000 / FIXED_DELTA_MS);
 

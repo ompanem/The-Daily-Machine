@@ -10,6 +10,7 @@ import {
   GOAL_RADIUS,
   SPAWN,
   GOAL,
+  GOAL_VIS_CLEARANCE,
   getLevel,
   buildRunLevel,
   seedForDay,
@@ -389,7 +390,9 @@ export class MachineSim extends Scene {
     chute.fillRect(SPAWN.x - 34, SPAWN.y - 46, 60, 6);
 
     // Goal basket: a glowing green bracket, positioned per level in renderGoal().
-    this.goalGlow = this.add.image(GOAL.x, GOAL.y, TEX.glowGreen).setDisplaySize(GOAL_RADIUS * 4, GOAL_RADIUS * 4);
+    // Glow halo sized to sit within GOAL_VIS_CLEARANCE so the whole goal (incl.
+    // glow) stays on-screen at the shortest slots; GOAL_RADIUS*4 was too large.
+    this.goalGlow = this.add.image(GOAL.x, GOAL.y, TEX.glowGreen).setDisplaySize(GOAL_RADIUS * 3, GOAL_RADIUS * 3);
     this.goalBasket = this.add.graphics();
     this.renderGoal(GOAL.x, GOAL.y);
     this.tweens.add({ targets: this.goalGlow, scale: this.goalGlow.scale * 1.15, alpha: 0.6, duration: 1100, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
@@ -1543,7 +1546,7 @@ export class MachineSim extends Scene {
     const availH = Math.max(120, h - HUD_H - ACTION_H - this.trayH);
     const leftGut = Math.round(this.world.x);
     const rightGut = Math.round(w - (this.world.x + WORLD_WIDTH * this.world.scaleX));
-    const goalScr = this.world.y + GOAL.y * this.world.scaleX;
+    const goalScr = this.world.y + (GOAL.y + GOAL_VIS_CLEARANCE) * this.world.scaleX;
     const gv = goalScr <= this.boardTop + this.boardAreaH + 0.5;
     this.fitInfo.setText(
       `${Math.round(w)}x${Math.round(h)} av${Math.round(availH)} tray${Math.round(this.trayH)}\n` +

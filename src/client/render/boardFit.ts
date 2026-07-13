@@ -13,7 +13,11 @@
  * itself. The phoneMaxW split (well below the desktop webview width) keeps the
  * fill-width crop path OUT of desktop.
  */
-import { WORLD_WIDTH, WORLD_HEIGHT, GOAL } from '../../shared/sim/constants';
+import { WORLD_WIDTH, WORLD_HEIGHT, GOAL, GOAL_VIS_CLEARANCE } from '../../shared/sim/constants';
+
+/** World-y that must stay on-screen: the goal's visible BOTTOM (basket + glow +
+ *  breathing), not just its center — else the basket clips at the bottom edge. */
+const GOAL_BOTTOM_Y = GOAL.y + GOAL_VIS_CLEARANCE;
 
 export type BoardFit = {
   /** world→screen scale for the idle camera */
@@ -41,7 +45,7 @@ export function computeBoardFit(
   const scale =
     width <= phoneMaxW
       ? fitW // MOBILE: width wins — fill to width, goal may crop on a short slot
-      : Math.min(fitW, maxBoardW / WORLD_WIDTH, availH / GOAL.y); // DESKTOP: whole board, goal-aware
+      : Math.min(fitW, maxBoardW / WORLD_WIDTH, availH / GOAL_BOTTOM_Y); // DESKTOP: keep the WHOLE goal on-screen
   return {
     scale,
     boardTop: hudH,
@@ -52,9 +56,10 @@ export function computeBoardFit(
   };
 }
 
-/** True if the goal is on-screen at idle (always on desktop; only tall-enough
- *  mobile slots). When false, the scene shows the crop hint + reveal pan. */
+/** True if the WHOLE goal (basket + glow + breathing, i.e. down to GOAL_BOTTOM_Y)
+ *  is on-screen at idle — always on desktop; only tall-enough mobile slots. When
+ *  false, the scene shows the crop hint + reveal pan. */
 export function goalVisible(fit: BoardFit): boolean {
-  const goalScreenY = fit.boardTop + GOAL.y * fit.scale;
-  return goalScreenY <= fit.boardTop + fit.boardAreaH + 0.5;
+  const goalBottomScreenY = fit.boardTop + GOAL_BOTTOM_Y * fit.scale;
+  return goalBottomScreenY <= fit.boardTop + fit.boardAreaH + 0.5;
 }

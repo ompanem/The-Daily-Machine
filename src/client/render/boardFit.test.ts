@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { computeBoardFit, goalVisible } from './boardFit';
-import { WORLD_WIDTH } from '../../shared/sim/constants';
+import { WORLD_WIDTH, GOAL, GOAL_RADIUS } from '../../shared/sim/constants';
 
 // The chrome heights the scene passes in (kept in sync with MachineSim consts).
 const HUD = 44;
@@ -24,6 +24,7 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     [1400, 900, 'wide desktop'],
     [1050, 950, 'desktop window'],
     [700, 950, 'reddit desktop webview (~700px)'],
+    [724, 596, 'wide-short desktop preview'],
   ];
   for (const [w, h, label] of DESKTOP) {
     it(`desktop ${label} (${w}x${h}): whole board, goal on-screen, centered`, () => {
@@ -37,7 +38,7 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     });
   }
 
-  // MOBILE (width <= PHONE): ALWAYS edge-to-edge. With the goal at y=1100 the
+  // MOBILE (width <= PHONE): ALWAYS edge-to-edge. With the goal at y=1050 the
   // whole spawn→goal area fits full-width on real phone slots (incl. the reported
   // 375x596 / 390x620); only an EXTREME-short slot still drops the goal below the
   // fold (then the scene shows the crop hint + reveal pan).
@@ -67,6 +68,22 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     const f = fit(700, 950);
     expect(goalVisible(f)).toBe(true);
     expect(WORLD_WIDTH * f.scale).toBeLessThanOrEqual(700 + 0.5); // never wider than the slot
+  });
+
+  it('the WHOLE goal basket (rim + breathing) clears the bottom at short slots', () => {
+    // Not just the goal CENTER: the basket rim bottom (GOAL.y + GOAL_RADIUS) must
+    // sit a few px above the window bottom, at the wide-short desktop preview and
+    // the shortest mobile slot.
+    for (const [w, h] of [
+      [724, 596],
+      [375, 596],
+    ] as const) {
+      const f = fit(w, h);
+      const basketBottom = f.boardTop + (GOAL.y + GOAL_RADIUS) * f.scale;
+      const windowBottom = f.boardTop + f.boardAreaH;
+      expect(basketBottom).toBeLessThanOrEqual(windowBottom - 4); // ≥4px breathing below the rim
+      expect(goalVisible(f)).toBe(true);
+    }
   });
 
   it('the reported slot (375x596) is now edge-to-edge AND goal-visible', () => {
