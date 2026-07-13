@@ -222,6 +222,19 @@ highlights what broke and who placed it.
   renderGoal() in renderSeedParts; miss-distance uses the current level's goal.
   User chose "reset level 1 now" → needs a FRESH post on deploy (discards the
   93%-solve). Gates green, 80 tests.
+- (WORLD RESHAPE — geomVersion 4) Finished the reshape: WORLD_HEIGHT 1600→1160
+  (floor 66u below the basket bottom GOAL.y+GOAL_RADIUS=1094 — short failure
+  runway, no dead strip) and goal nudged 1100→1050. World is now 1024×1160
+  (aspect 0.883). Everything derives from the constants (walls/grid/floor/spawn/
+  placement bounds/simulate/boardFit — grepped, no hardcoded 1600). Levels 2/3
+  goals rebased to y=1050 (x 960/1010; L3 seed ramp moved 1050→980 off the goal
+  line); geomVersion 3→4 (stored runs self-heal). goalGlow/basket already per-level
+  (renderGoal); miss-distance uses the level goal. boardFit.ts desktop doc
+  de-stale'd; the 700px test now guards goal-visibility (not gutters — the shorter
+  world makes 700px fill-width too). REPORT — 375×596 (mobile): board 369×408,
+  FULL-WIDTH (inset 3), goal VISIBLE, 82u failure-runway shown below goal + 28u
+  world cropped by matte. 700×950 (desktop): board 694×729, FULL-WIDTH (inset 3),
+  goal VISIBLE, 26u below-goal shown + 84u cropped. Gates green, 80 tests.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless

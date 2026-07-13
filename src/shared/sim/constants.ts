@@ -20,9 +20,15 @@ export const FIXED_DELTA_MS = 1000 / 60;
 /** Downward gravity (matter-js units). */
 export const GRAVITY_Y = 1;
 
-/** Playfield bounds (world units). Portrait/tall for a mobile-first board. */
+/**
+ * Playfield bounds (world units). Portrait-ish for a mobile-first board. The
+ * height ends ~66u below the goal basket (GOAL.y + GOAL_RADIUS = 1094) — just
+ * enough failure runway for a missed marble to floor visibly below the goal,
+ * with no dead strip. Walls, grid, floor, placement bounds and the board fit all
+ * DERIVE from these constants — nothing hardcodes the extent.
+ */
 export const WORLD_WIDTH = 1024;
-export const WORLD_HEIGHT = 1600;
+export const WORLD_HEIGHT = 1160;
 
 /** Thickness of the static outer walls that contain the marble. */
 export const WALL_THICKNESS = 60;
@@ -38,14 +44,14 @@ export const SPAWN = { x: 120, y: 80 } as const;
 
 /**
  * Target area; the run "succeeds" when the marble's center enters this radius.
- * The goal is a NON-PHYSICAL success check (not a body — see simulate/levelBodies),
- * so its position affects only the win/distance metric, never a trajectory. It
- * sits at y=1100 (not the world floor at 1600) so the whole spawn→goal play area
- * fits a short mobile slot at FULL WIDTH with the goal visible — no crop. The
- * 1100→1600 band below is the failure runway (a missed marble floors at ~1584,
- * shown via the follow-cam during a run, never needed at idle).
+ * NON-PHYSICAL success check (not a body — see simulate/levelBodies), so its
+ * position affects only the win/distance metric, never a trajectory. Sits at
+ * y=1050, near the bottom of the 1160-tall world, so the whole spawn→goal play
+ * area fits a short mobile slot at FULL WIDTH with the goal visible. The marble
+ * enters the zone on the way down (goal), or misses and floors ~50u below the
+ * basket bottom (a "so close" rest, seen via the follow-cam during a run).
  */
-export const GOAL = { x: 880, y: 1100 } as const;
+export const GOAL = { x: 880, y: 1050 } as const;
 export const GOAL_RADIUS = 44;
 
 /** Hard cap on simulated steps (~20s at 60Hz) so a run always terminates. */

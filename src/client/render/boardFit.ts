@@ -7,11 +7,11 @@
  * the explicit product call: a phone should feel full-bleed, not letterboxed.
  *
  * DESKTOP (width > phoneMaxW, incl. the ~700px Reddit desktop webview): show the
- * WHOLE board, goal-aware — scale = min(fit-to-width up to the cap, availH/GOAL.y).
- * The goal sits at world y=GOAL.y (1500) above a ~100-unit dead strip to the floor
- * (1600); bounding by availH/GOAL.y crops only that strip, never the goal, and
- * centers the board with blueprint side gutters. The phoneMaxW split (well below
- * the desktop webview width) keeps the fill-width crop path OUT of desktop.
+ * board goal-aware — scale = min(fit-to-width up to the cap, availH/GOAL.y). The
+ * goal sits at world y=GOAL.y, a short failure runway above the floor; bounding by
+ * availH/GOAL.y crops only that runway strip (below the goal), never the goal
+ * itself. The phoneMaxW split (well below the desktop webview width) keeps the
+ * fill-width crop path OUT of desktop.
  */
 import { WORLD_WIDTH, WORLD_HEIGHT, GOAL } from '../../shared/sim/constants';
 

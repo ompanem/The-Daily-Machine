@@ -24,8 +24,10 @@ export const DEFAULT_MAX_PARTS = 60;
  * rev 2: removed Level 1's seed ramp — Level 1 is now a pure empty board.
  * rev 3: moved the goal up to y=1100 (was 1500) so a short mobile slot renders
  *        full-width with the goal visible; all levels' goals stay in that band.
+ * rev 4: shrank WORLD_HEIGHT 1600→1160 (floor just below the goal) and nudged the
+ *        goal up to y=1050; levels' goal band rebased to match.
  */
-export const GEOMETRY_REVISION = 3;
+export const GEOMETRY_REVISION = 4;
 
 export type LevelDef = {
   id: number;
@@ -55,7 +57,7 @@ export const LEVELS: LevelDef[] = [
   {
     id: 2,
     spawn: { x: SPAWN.x, y: SPAWN.y },
-    goal: { x: 960, y: 1100 },
+    goal: { x: 960, y: 1050 },
     seedParts: [ramp(260, 420, 22), ramp(760, 820, -20)],
     maxParts: DEFAULT_MAX_PARTS,
   },
@@ -64,8 +66,8 @@ export const LEVELS: LevelDef[] = [
   {
     id: 3,
     spawn: { x: 120, y: 80 },
-    goal: { x: 1010, y: 1100 },
-    seedParts: [ramp(320, 380, 16), ramp(720, 700, -18), ramp(400, 1050, 20)],
+    goal: { x: 1010, y: 1050 },
+    seedParts: [ramp(320, 380, 16), ramp(720, 700, -18), ramp(400, 980, 20)],
     maxParts: DEFAULT_MAX_PARTS,
   },
 ];

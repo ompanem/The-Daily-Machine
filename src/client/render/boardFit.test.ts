@@ -59,17 +59,19 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     });
   }
 
-  it('the desktop webview (700px) does NOT fall into the mobile fill path', () => {
-    // Regression guard: the phone split is well below the desktop webview width,
-    // so 700px stays whole-board (goal visible), never edge-to-edge-with-crop.
+  it('the ~700px desktop webview shows the goal (goal-aware desktop path)', () => {
+    // 700 > PHONE, so it takes the goal-aware branch and the goal is always on
+    // screen (the original desktop-crop regression guard). With the shorter world
+    // it now also fills the width, so "gutters" is no longer the distinguishing
+    // marker — goal-visibility is.
     const f = fit(700, 950);
-    expect(f.insetX).toBeGreaterThan(INSET); // gutters => desktop path
     expect(goalVisible(f)).toBe(true);
+    expect(WORLD_WIDTH * f.scale).toBeLessThanOrEqual(700 + 0.5); // never wider than the slot
   });
 
   it('the reported slot (375x596) is now edge-to-edge AND goal-visible', () => {
-    // The point of moving the goal to y=1100: this slot gets both at once, with
-    // no crop hint / reveal pan needed.
+    // The point of moving the goal up (now y=1050) in a shorter world: this slot
+    // gets both at once, with no crop hint / reveal pan needed.
     const f = fit(375, 596);
     expect(f.insetX).toBeLessThanOrEqual(INSET / 2 + 0.5); // edge-to-edge
     expect(WORLD_WIDTH * f.scale).toBeCloseTo(375 - INSET, 0); // fills the width
