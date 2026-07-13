@@ -3,7 +3,7 @@ import { utcDayKey, previousUtcDayKey } from '../../shared/day';
 import { simulate } from '../../shared/sim/simulate';
 import { hashKeyframes } from '../../shared/sim/hash';
 import { MARBLE_RADIUS } from '../../shared/sim/constants';
-import { getLevel, nextLevelNumber, buildRunLevel, seedForDay } from '../../shared/sim/levels';
+import { getLevel, nextLevelNumber, buildRunLevel, seedForDay, GEOMETRY_REVISION } from '../../shared/sim/levels';
 import { analyzeRun, type ContactPart } from '../../shared/sim/report';
 import type { PlacedPart } from '../../shared/placement';
 import type { SimResult } from '../../shared/sim/types';
@@ -61,6 +61,7 @@ export function officialRunRecord(
     hash: hashKeyframes(result.keyframes),
     keyframes: result.keyframes,
     partCount,
+    geomVersion: GEOMETRY_REVISION,
   };
 }
 
@@ -215,8 +216,13 @@ export function buildDailyComment(r: DailyRunReport): string {
     lines.push(`🔧 **Wrench** — the marble came to rest at u/${r.wrench.author}'s ${r.wrench.type}. So close — tomorrow's the day.`);
   }
   lines.push('');
-  lines.push(
-    `**${r.contributorCount}** engineer${r.contributorCount === 1 ? '' : 's'} placed a part today (one each). ⏭️ Next run in 24h.`
-  );
+  if (r.contributorCount === 0) {
+    // Day zero on an empty board: no parts yet — invite, don't report a hollow "0".
+    lines.push('No parts placed yet — the board is wide open. Be the first to add one! ⏭️ Next run in 24h.');
+  } else {
+    lines.push(
+      `**${r.contributorCount}** engineer${r.contributorCount === 1 ? '' : 's'} placed a part today (one each). ⏭️ Next run in 24h.`
+    );
+  }
   return lines.join('\n');
 }

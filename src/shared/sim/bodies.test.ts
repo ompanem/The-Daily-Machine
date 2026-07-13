@@ -11,12 +11,21 @@ describe('sim bodies — the overlay/render source of truth', () => {
     expect(walls.every((w) => w.solid)).toBe(true);
   });
 
-  it('includes the level seed scaffolding as SOLID bodies (must be rendered)', () => {
-    // Regression guard for "marble bounces off empty space": buildRunLevel feeds
-    // seedParts into every sim, so they collide — they must be rendered.
-    const level = getLevel(1); // seed: one ramp at (300,500), 180 wide
+  it('Level 1 is a pure empty board — only the four walls, no seed terrain', () => {
+    const level = getLevel(1);
+    expect(level.seedParts).toEqual([]);
     const bodies = levelBodies(buildRunLevel(level, []));
-    const seed = bodies.find((b) => b.shape === 'rect' && b.solid && b.x === 300 && b.y === 500);
+    // Nothing solid beyond the four world walls.
+    expect(bodies.filter((b) => b.solid)).toHaveLength(4);
+  });
+
+  it('includes a level with seed scaffolding as SOLID bodies (must be rendered)', () => {
+    // Regression guard for "marble bounces off empty space": buildRunLevel feeds
+    // seedParts into every sim, so they collide — they must be rendered. Level 2
+    // still carries (placeholder) terrain: a ramp at (260,420), 180 wide.
+    const level = getLevel(2);
+    const bodies = levelBodies(buildRunLevel(level, []));
+    const seed = bodies.find((b) => b.shape === 'rect' && b.solid && b.x === 260 && b.y === 420);
     expect(seed).toBeDefined();
     expect(seed).toMatchObject({ shape: 'rect', w: 180, solid: true }); // 180 != catalog ramp 160
   });

@@ -42,6 +42,17 @@ describe('buildDailyComment', () => {
     expect(text).toContain('Next run in 24h');
   });
 
+  it('reads sanely on an empty day-zero board (0 contributors, no cog/wrench)', () => {
+    const text = buildDailyComment(
+      report({ contributorCount: 0, goldenCog: null, wrench: null, previousDistance: null, progress: 0 })
+    );
+    expect(text).toContain('No parts placed yet');
+    expect(text).not.toContain('0 engineers'); // no hollow "0 engineers placed a part"
+    expect(text).not.toContain('🥇');
+    expect(text).not.toContain('🔧');
+    expect(text).toContain('Next run in 24h');
+  });
+
   it('celebrates and advances the level when solved', () => {
     const text = buildDailyComment(report({ solved: true, level: 2, progress: 1 }));
     expect(text).toContain('SOLVED');

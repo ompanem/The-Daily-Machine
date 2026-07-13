@@ -16,7 +16,7 @@ import { getReport, officialRunRecord, simulateOfficial } from '../core/dailyRun
 import { previousUtcDayKey } from '../../shared/day';
 import { findOverlappingPart, validatePlacement } from '../../shared/economy';
 import type { PlaceablePartType } from '../../shared/catalog';
-import { getLevel } from '../../shared/sim/levels';
+import { getLevel, GEOMETRY_REVISION } from '../../shared/sim/levels';
 import type { PlacedPart } from '../../shared/placement';
 import { utcDayKey } from '../../shared/day';
 import {
@@ -137,10 +137,12 @@ api.get('/official-run', async (c) => {
   const stored = await redis.get(key);
   if (stored) {
     const run = JSON.parse(stored) as Partial<Omit<OfficialRunResponse, 'cached'>>;
-    // Serve the cache only if it's the NEW format (has day + partCount). Runs
-    // written by the old buggy code (empty default level, no board) lack these
-    // fields — fall through and recompute so a stale wrong run self-heals.
-    if (run.day && run.partCount !== undefined && run.keyframes) {
+    // Serve the cache only if it's the NEW format (has day + partCount) AND was
+    // simulated against the CURRENT level geometry. Runs from the old buggy code
+    // lack these fields; runs from a prior GEOMETRY_REVISION (e.g. Level 1 before
+    // its seed ramp was removed) would replay the marble bouncing off terrain
+    // that's no longer drawn — both fall through and recompute so they self-heal.
+    if (run.day && run.partCount !== undefined && run.keyframes && run.geomVersion === GEOMETRY_REVISION) {
       return c.json<OfficialRunResponse>({ ...(run as Omit<OfficialRunResponse, 'cached'>), cached: true });
     }
   }

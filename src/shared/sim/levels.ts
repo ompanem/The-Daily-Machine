@@ -4,11 +4,26 @@ import { placedToSimPart, placedToSimParts, type PlacedPart } from '../placement
 
 /**
  * Level progression. Each solved level advances to the next: the goal moves
- * further and the fixed scaffolding shifts. `seedParts` are present from day one
- * so a level is watchable even with no player placements (low-pop fallback).
+ * further and the fixed scaffolding shifts. `seedParts` are fixed terrain that
+ * every run collides with (rendered as blueprint terrain, no author credit).
+ * Level 1 is a PURE EMPTY BOARD — the community builds everything; later levels
+ * may add terrain as a low-pop watchability aid.
  */
 /** Default board capacity: placement closes for the day at this many parts. */
 export const DEFAULT_MAX_PARTS = 60;
+
+/**
+ * Geometry revision. BUMP THIS whenever any level's spawn/goal/seedParts change.
+ * It is stamped into each stored official-run record; a run whose stamp differs
+ * from the current revision was simulated against DIFFERENT geometry, so it is
+ * invalidated (recomputed against the current board) rather than replayed on top
+ * of geometry it no longer matches — which would show the marble bouncing off
+ * terrain that isn't drawn. History (past daily reports) is unaffected: those are
+ * text records, not replayed trajectories.
+ *
+ * rev 2: removed Level 1's seed ramp — Level 1 is now a pure empty board.
+ */
+export const GEOMETRY_REVISION = 2;
 
 export type LevelDef = {
   id: number;
@@ -30,9 +45,11 @@ const ramp = (x: number, y: number, angleDeg: number): Part => ({
 });
 
 export const LEVELS: LevelDef[] = [
-  // Level 1: the original board — gentle, close goal.
-  { id: 1, spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, seedParts: [ramp(300, 500, 18)], maxParts: DEFAULT_MAX_PARTS },
+  // Level 1: PURE EMPTY BOARD — walls, spawn, goal only. No seed terrain; the
+  // community builds the entire machine. (If this ever changes, bump GEOMETRY_REVISION.)
+  { id: 1, spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, seedParts: [], maxParts: DEFAULT_MAX_PARTS },
   // Level 2: goal pushed to the far corner; a scaffold ramp to build from.
+  // PLACEHOLDER terrain — seedParts here are not yet designed; tune before ship.
   {
     id: 2,
     spawn: { x: SPAWN.x, y: SPAWN.y },
@@ -41,6 +58,7 @@ export const LEVELS: LevelDef[] = [
     maxParts: DEFAULT_MAX_PARTS,
   },
   // Level 3: goal pushed to the far-bottom corner; terrain shifted.
+  // PLACEHOLDER terrain — seedParts here are not yet designed; tune before ship.
   {
     id: 3,
     spawn: { x: 120, y: 80 },

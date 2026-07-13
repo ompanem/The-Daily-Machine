@@ -39,6 +39,9 @@ export type OfficialRunResponse = {
   keyframes: Keyframe[];
   /** Board size (placed-part count) this run was simulated against — for staleness. */
   partCount: number;
+  /** Level-geometry revision this run was simulated against; a mismatch with the
+   *  current GEOMETRY_REVISION invalidates the cache (recompute, don't replay). */
+  geomVersion: number;
   /** true if served from Redis, false if simulated fresh on this request. */
   cached: boolean;
 };
