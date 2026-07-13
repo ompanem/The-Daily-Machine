@@ -150,10 +150,22 @@ highlights what broke and who placed it.
   430→424/430.
 - (3-DESKTOP) MAX_BOARD_W 560→720 + shaved vertical chrome (ACTION_H 54→50 w/
   button ACTION_H-6=44; TRAY_PAD_V 12→8) so the board grows when the window has
-  room. A portrait 0.64-aspect board is HEIGHT-bound on short/wide desktop, so at
-  1400×900 the gain is modest (board 427×667 → 435×679, still whole-board-visible,
-  no crop/pan/world change); the cap raise pays off on TALL windows (1400×1300:
-  560×875 → 691×1079). Mobile board width unchanged; slightly less vertical crop.
+  room.
+- (3-REGRESSION FIX) The MAX_BOARD_W=720 raise had widened the fill-width branch
+  to ≤726px, so the ~700px Reddit DESKTOP webview fell into edge-to-edge fill and
+  cropped the goal below the fold. FIX: idle fit is now a single pure
+  min(fit-width, cap, fit-height) with NO width-threshold branch — the whole world
+  is ALWAYS visible at idle (goal on-screen), nothing clipped. Extracted to pure
+  `src/client/render/boardFit.ts` (computeBoardFit + goalVisible) with
+  boardFit.test.ts asserting goal-visible at 1400×900 / 1050×950 / 700×950 /
+  375×812 / 375×667. Tall phones stay edge-to-edge (insetX≈3); short/wide slots
+  show the whole board with side gutters. Mattes still clip the zoomed follow-cam
+  during PLAY. Board px (goal always visible): 1400×900→435×679, 1050×950→467×729,
+  700×950→467×729, 375×812→369×577 (edge-to-edge), 375×667→307×479 (gutters).
+- (HUD copy fix) presence chip "0 engineers · 2/60" read as a contradiction →
+  now "👷 N today · count/cap" (distinct builders TODAY vs cumulative board
+  fill); "🔒 board full · count/cap" when full. Dropped "engineers"/"parts" words
+  to guarantee no wrap at 375px.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless

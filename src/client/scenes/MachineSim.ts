@@ -31,6 +31,7 @@ import type {
 import { COLORS, CSS, UI, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
 import { buildPartView, type PartView } from '../render/partViews';
+import { computeBoardFit } from '../render/boardFit';
 import { PlacementMachine } from '../placement/machine';
 import { SFX } from '../audio/sound';
 
@@ -597,11 +598,14 @@ export class MachineSim extends Scene {
     const engineers = new Set(
       (this.state?.parts ?? []).filter((p) => p.placedDay === day).map((p) => p.authorUserId)
     ).size;
-    const eng = engineers === 1 ? '1 engineer' : `${engineers} engineers`;
     const count = this.state?.parts.length ?? 0;
     const cap = this.state?.maxParts ?? 0;
+    // Two different timescales, made legible: "N today" = distinct builders who
+    // placed TODAY; "count/cap" = parts on the cumulative board. (The old
+    // "0 engineers · 2/60" parsed as a contradiction.) Short enough that no
+    // state wraps the chip at 375px.
     this.dayChipText.setText(
-      this.boardFull() ? `🔒 board full · ${count}/${cap}` : `👷 ${eng} · ${count}/${cap}`
+      this.boardFull() ? `🔒 board full · ${count}/${cap}` : `👷 ${engineers} today · ${count}/${cap}`
     );
   }
 
@@ -2056,21 +2060,16 @@ export class MachineSim extends Scene {
     this.computeTrayMetrics(width);
     this.styleTray();
 
-    // Board fit. Mobile/narrow: fill the viewport WIDTH (playfield edge-to-edge),
-    // cropping height via the mattes below if the world is taller than the slot.
-    // Desktop: cap at MAX_BOARD_W and prefer showing the whole board (fit height),
-    // centered on the backdrop. World dimensions never change — the official run
-    // and seeded boards replay against fixed WORLD_WIDTH/HEIGHT; this is all
-    // camera-side scale/crop.
-    const availH = height - HUD_H - ACTION_H - this.trayH;
-    const fillW = (width - BOARD_INSET) / WORLD_WIDTH;
-    this.fitScale =
-      width - BOARD_INSET <= MAX_BOARD_W
-        ? fillW // phone widths: playfield spans the viewport width
-        : Math.min(MAX_BOARD_W / WORLD_WIDTH, availH / WORLD_HEIGHT); // desktop: capped, whole board
-    this.boardTop = HUD_H; // board sits directly under the HUD; slack (if any) is below
-    this.boardAreaH = Math.max(120, Math.min(WORLD_HEIGHT * this.fitScale, availH));
-    this.boardInsetX = (width - WORLD_WIDTH * this.fitScale) / 2;
+    // Board fit (pure, tested in boardFit.test.ts): idle ALWAYS shows the whole
+    // world (spawn→goal) — scale = min(fit-to-width up to the desktop cap,
+    // fit-to-height). A tall phone fills the width edge-to-edge; a short/wide slot
+    // (incl. the ~700px desktop webview) shows the whole board with side gutters.
+    // World dimensions never change — this is all camera-side scale/offset.
+    const fit = computeBoardFit(width, height, HUD_H, ACTION_H, this.trayH, BOARD_INSET, MAX_BOARD_W);
+    this.fitScale = fit.scale;
+    this.boardTop = fit.boardTop; // board sits directly under the HUD; slack (if any) is below
+    this.boardAreaH = fit.boardAreaH;
+    this.boardInsetX = fit.insetX;
     const boardBottom = this.boardTop + this.boardAreaH;
 
     if (!this.playing) {
