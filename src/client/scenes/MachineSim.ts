@@ -117,6 +117,7 @@ export class MachineSim extends Scene {
   /** Pending post-run "return to spawn" timer, so a new run can cancel it. */
   private runResetTimer: Phaser.Time.TimerEvent | undefined = undefined;
   private goalGlow!: Phaser.GameObjects.Image;
+  private goalBasket!: Phaser.GameObjects.Graphics;
   private guide!: Phaser.GameObjects.Graphics;
 
   // camera (manual pan/zoom of the world container)
@@ -387,19 +388,29 @@ export class MachineSim extends Scene {
     chute.fillStyle(COLORS.brassDark, 1);
     chute.fillRect(SPAWN.x - 34, SPAWN.y - 46, 60, 6);
 
-    // Goal basket: a glowing green bracket.
+    // Goal basket: a glowing green bracket, positioned per level in renderGoal().
     this.goalGlow = this.add.image(GOAL.x, GOAL.y, TEX.glowGreen).setDisplaySize(GOAL_RADIUS * 4, GOAL_RADIUS * 4);
-    const basket = this.add.graphics();
-    basket.lineStyle(6, COLORS.green, 1);
-    basket.beginPath();
-    basket.moveTo(GOAL.x - GOAL_RADIUS, GOAL.y - GOAL_RADIUS);
-    basket.lineTo(GOAL.x - GOAL_RADIUS, GOAL.y + GOAL_RADIUS);
-    basket.lineTo(GOAL.x + GOAL_RADIUS, GOAL.y + GOAL_RADIUS);
-    basket.lineTo(GOAL.x + GOAL_RADIUS, GOAL.y - GOAL_RADIUS);
-    basket.strokePath();
+    this.goalBasket = this.add.graphics();
+    this.renderGoal(GOAL.x, GOAL.y);
     this.tweens.add({ targets: this.goalGlow, scale: this.goalGlow.scale * 1.15, alpha: 0.6, duration: 1100, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
 
-    this.world.add([bg, grid, this.goalGlow, basket, chute, borders]);
+    this.world.add([bg, grid, this.goalGlow, this.goalBasket, chute, borders]);
+  }
+
+  /** Position the goal glow + bracket at the current level's goal (they used to be
+   *  pinned to the fixed GOAL const, so higher levels drew the goal in the wrong
+   *  place). Called from setupBoard and whenever the level changes. */
+  private renderGoal(gx: number, gy: number): void {
+    this.goalGlow.setPosition(gx, gy);
+    const b = this.goalBasket;
+    b.clear();
+    b.lineStyle(6, COLORS.green, 1);
+    b.beginPath();
+    b.moveTo(gx - GOAL_RADIUS, gy - GOAL_RADIUS);
+    b.lineTo(gx - GOAL_RADIUS, gy + GOAL_RADIUS);
+    b.lineTo(gx + GOAL_RADIUS, gy + GOAL_RADIUS);
+    b.lineTo(gx + GOAL_RADIUS, gy - GOAL_RADIUS);
+    b.strokePath();
   }
 
   // ======================================================================
@@ -521,6 +532,8 @@ export class MachineSim extends Scene {
     const level = this.state?.level ?? 1;
     if (level === this.seedLevel) return; // already drawn for this level
     this.seedLevel = level;
+    const goal = getLevel(level).goal;
+    this.renderGoal(goal.x, goal.y); // move the goal visual to THIS level's goal
     const g = this.seedGfx;
     g.clear();
     for (const part of getLevel(level).seedParts) {
@@ -1264,8 +1277,9 @@ export class MachineSim extends Scene {
       this.celebrateGoal(kf.x, kf.y);
     } else {
       this.triggerFailure(kf.x, kf.y);
-      // Closure after a miss: how far the marble got.
-      const dist = Math.round(Math.hypot(kf.x - GOAL.x, kf.y - GOAL.y));
+      // Closure after a miss: how far the marble got (from THIS level's goal).
+      const goal = getLevel(this.state?.level ?? 1).goal;
+      const dist = Math.round(Math.hypot(kf.x - goal.x, kf.y - goal.y));
       this.showToast(`${this.outcomeLabel(this.playOutcome)} — ${dist}u from the goal`);
     }
     // Let the result land, then return the marble to the chute so the board

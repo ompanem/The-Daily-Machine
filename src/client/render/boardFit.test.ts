@@ -37,14 +37,18 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     });
   }
 
-  // MOBILE (width <= PHONE): ALWAYS edge-to-edge; goal on-screen only when the
-  // slot is tall enough (short slots put the goal below the fold — by design).
+  // MOBILE (width <= PHONE): ALWAYS edge-to-edge. With the goal at y=1100 the
+  // whole spawn→goal area fits full-width on real phone slots (incl. the reported
+  // 375x596 / 390x620); only an EXTREME-short slot still drops the goal below the
+  // fold (then the scene shows the crop hint + reveal pan).
   const PHONES: Array<[number, number, boolean, string]> = [
     [375, 812, true, 'tall phone'],
     [390, 844, true, 'tall phone 2'],
-    [390, 760, true, 'taller phone slot (goal still fits)'],
-    [375, 667, false, 'short phone'],
-    [390, 620, false, 'reported phone webview (short iframe slot)'],
+    [390, 760, true, 'taller phone slot'],
+    [375, 667, true, 'short phone (goal now fits)'],
+    [375, 596, true, 'reported slot 375x596 (goal now fits)'],
+    [390, 620, true, 'reported phone webview (goal now fits)'],
+    [375, 560, false, 'extreme-short slot (goal below fold → crop hint)'],
   ];
   for (const [w, h, goalFits, label] of PHONES) {
     it(`mobile ${label} (${w}x${h}): edge-to-edge, goal ${goalFits ? 'visible' : 'below fold'}`, () => {
@@ -63,9 +67,12 @@ describe('board fit — mobile fills width, desktop shows the whole board', () =
     expect(goalVisible(f)).toBe(true);
   });
 
-  it('the reported phone (390x620) is now edge-to-edge, goal below the fold', () => {
-    const f = fit(390, 620);
-    expect(f.insetX).toBeLessThanOrEqual(INSET / 2 + 0.5);
-    expect(goalVisible(f)).toBe(false); // scene shows the crop hint + reveal pan
+  it('the reported slot (375x596) is now edge-to-edge AND goal-visible', () => {
+    // The point of moving the goal to y=1100: this slot gets both at once, with
+    // no crop hint / reveal pan needed.
+    const f = fit(375, 596);
+    expect(f.insetX).toBeLessThanOrEqual(INSET / 2 + 0.5); // edge-to-edge
+    expect(WORLD_WIDTH * f.scale).toBeCloseTo(375 - INSET, 0); // fills the width
+    expect(goalVisible(f)).toBe(true); // goal on-screen — the fix
   });
 });

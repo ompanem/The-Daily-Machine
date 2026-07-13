@@ -22,8 +22,10 @@ export const DEFAULT_MAX_PARTS = 60;
  * text records, not replayed trajectories.
  *
  * rev 2: removed Level 1's seed ramp — Level 1 is now a pure empty board.
+ * rev 3: moved the goal up to y=1100 (was 1500) so a short mobile slot renders
+ *        full-width with the goal visible; all levels' goals stay in that band.
  */
-export const GEOMETRY_REVISION = 2;
+export const GEOMETRY_REVISION = 3;
 
 export type LevelDef = {
   id: number;
@@ -48,21 +50,21 @@ export const LEVELS: LevelDef[] = [
   // Level 1: PURE EMPTY BOARD — walls, spawn, goal only. No seed terrain; the
   // community builds the entire machine. (If this ever changes, bump GEOMETRY_REVISION.)
   { id: 1, spawn: { x: SPAWN.x, y: SPAWN.y }, goal: { x: GOAL.x, y: GOAL.y }, seedParts: [], maxParts: DEFAULT_MAX_PARTS },
-  // Level 2: goal pushed to the far corner; a scaffold ramp to build from.
-  // PLACEHOLDER terrain — seedParts here are not yet designed; tune before ship.
+  // Level 2: goal pushed further across (harder), kept in the y≤1100 band so it
+  // stays full-width + goal-visible on mobile. PLACEHOLDER terrain — not yet designed.
   {
     id: 2,
     spawn: { x: SPAWN.x, y: SPAWN.y },
-    goal: { x: 900, y: 1540 },
+    goal: { x: 960, y: 1100 },
     seedParts: [ramp(260, 420, 22), ramp(760, 820, -20)],
     maxParts: DEFAULT_MAX_PARTS,
   },
-  // Level 3: goal pushed to the far-bottom corner; terrain shifted.
+  // Level 3: goal further still (more horizontal distance), same band.
   // PLACEHOLDER terrain — seedParts here are not yet designed; tune before ship.
   {
     id: 3,
     spawn: { x: 120, y: 80 },
-    goal: { x: 960, y: 1580 },
+    goal: { x: 1010, y: 1100 },
     seedParts: [ramp(320, 380, 16), ramp(720, 700, -18), ramp(400, 1050, 20)],
     maxParts: DEFAULT_MAX_PARTS,
   },

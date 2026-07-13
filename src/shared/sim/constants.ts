@@ -36,8 +36,16 @@ export const MARBLE_FRICTION_AIR = 0.001;
 /** Where the marble is released each run. */
 export const SPAWN = { x: 120, y: 80 } as const;
 
-/** Target area; the run "succeeds" when the marble's center enters this radius. */
-export const GOAL = { x: 880, y: 1500 } as const;
+/**
+ * Target area; the run "succeeds" when the marble's center enters this radius.
+ * The goal is a NON-PHYSICAL success check (not a body — see simulate/levelBodies),
+ * so its position affects only the win/distance metric, never a trajectory. It
+ * sits at y=1100 (not the world floor at 1600) so the whole spawn→goal play area
+ * fits a short mobile slot at FULL WIDTH with the goal visible — no crop. The
+ * 1100→1600 band below is the failure runway (a missed marble floors at ~1584,
+ * shown via the follow-cam during a run, never needed at idle).
+ */
+export const GOAL = { x: 880, y: 1100 } as const;
 export const GOAL_RADIUS = 44;
 
 /** Hard cap on simulated steps (~20s at 60Hz) so a run always terminates. */

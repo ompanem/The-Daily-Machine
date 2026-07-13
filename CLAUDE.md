@@ -207,6 +207,21 @@ highlights what broke and who placed it.
   unchanged. boardFit.test.ts rewritten for the mobile-fills-width/desktop-whole
   contract (78 tests). NOTE: mod-only fitInfo readout still shipping — strip before
   final submit once dims are confirmed.
+- (GOAL MOVED UP — the real fix) Audit found the goal is a NON-PHYSICAL success
+  check (simulate checks marble-in-radius; not a body — moving it changes NO
+  trajectory), and it sat at world y=1500 in a 1600 world for no physics reason.
+  Threshold math: 375x596 fills width + shows the goal iff GOAL.y <= availH/scale
+  = 408/0.360 = 1132. Moved GOAL 1500→1100 (constants.ts) → the user's slot now
+  renders FULL-WIDTH + GOAL-VISIBLE, no chevron/pan (goalCropped=false; affordance
+  kept as fallback for extreme-short <584px slots, tested at 375x560). Play area
+  80→1100 = 1020x1024 (near-square, mobile-native); 1100→1600 is the failure
+  runway (missed marble floors ~1584, seen via follow-cam only). geomVersion 2→3
+  (invalidates stored runs, self-heal). Levels 2/3 goals also moved into the
+  y=1100 band (960/1010 x, placeholder). Fixed the pre-existing "goal drawn at
+  fixed GOAL for all levels" bug: goalGlow/basket now repositioned per level via
+  renderGoal() in renderSeedParts; miss-distance uses the current level's goal.
+  User chose "reset level 1 now" → needs a FRESH post on deploy (discards the
+  93%-solve). Gates green, 80 tests.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless
