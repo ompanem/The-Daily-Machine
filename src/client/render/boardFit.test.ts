@@ -25,9 +25,13 @@ const CASES: Case[] = [
   { w: 375, h: 667, tray: th(375), label: 'short phone' },
   // Reported phone: the Reddit app iframe reports a SHORT slot (~390x620, board
   // area only ~1.1x the width) — matched to the screenshot's ~0.70 board/viewport
-  // width ratio. Too short for edge-to-edge without cropping the goal, so the fit
-  // must show the whole board with side gutters.
+  // width ratio. Too short for even the goal-fit to reach edge-to-edge, so it
+  // shows the board with side gutters (goal still on-screen).
   { w: 390, h: 620, tray: th(390), label: 'reported phone webview (short iframe slot)' },
+  // A slightly taller slot where the goal-fit reaches edge-to-edge: the dead strip
+  // below the goal crops off (hidden by the matte) but the goal stays visible.
+  // Under the old WORLD_HEIGHT bound this was gutters; goal-aware restores it.
+  { w: 390, h: 760, tray: th(390), label: 'taller phone slot — goal-aware edge-to-edge', edge: true },
 ];
 
 describe('idle board fit — whole world always visible, nothing clipped', () => {
@@ -55,6 +59,20 @@ describe('idle board fit — whole world always visible, nothing clipped', () =>
   it('the ~700px desktop webview no longer crops the goal (the regression)', () => {
     const fit = computeBoardFit(700, 950, HUD, ACTION, th(700), INSET, CAP);
     expect(goalVisible(fit)).toBe(true);
+  });
+
+  it('goal-aware fit reaches edge-to-edge as soon as the goal (not the floor) fits', () => {
+    // Invariant: whenever the slot is tall enough for fit-to-width to keep the
+    // GOAL on-screen (availH >= fitWidthScale * GOAL.y), the fit IS edge-to-edge —
+    // it does not needlessly gutter just because the empty strip below the goal
+    // would crop. 390x760 is such a slot; 390x620 is not.
+    const tall = computeBoardFit(390, 760, HUD, ACTION, th(390), INSET, CAP);
+    expect(tall.insetX).toBeLessThanOrEqual(INSET / 2 + 0.5); // edge-to-edge
+    expect(goalVisible(tall)).toBe(true);
+
+    const short = computeBoardFit(390, 620, HUD, ACTION, th(390), INSET, CAP);
+    expect(short.insetX).toBeGreaterThan(INSET); // gutters — goal wouldn't fit edge-to-edge
+    expect(goalVisible(short)).toBe(true);
   });
 
   it('reported phone (short iframe slot): whole board with gutters, goal protected', () => {

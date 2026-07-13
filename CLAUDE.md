@@ -178,8 +178,21 @@ highlights what broke and who placed it.
   goalY|N, isModerator-gated) to capture exact live dims, and boardFit.test.ts now
   has the reported-phone case (390×620: whole board, gutters, goal visible + a
   guard that the old path would have cropped). Tall phones (≥~790px slot @390)
-  still go edge-to-edge. To get edge-to-edge on the short slot you'd have to
-  overlay controls on the board (reclaim the ~191px) — a design change, not done.
+  still go edge-to-edge.
+- (GOAL-AWARE fit — corrects the above) Empirical reconstruction across commits
+  showed the goal sits at world y=GOAL.y=1500 (drawn at a FIXED GOAL regardless of
+  level), above a ~100u dead strip to the floor (1600). The fill-width builds
+  (a77dcc7/c352464) top-anchored + cropped, hiding the goal behind the OPAQUE tray
+  matte whenever availH<~562 (slot height<~754 @390); min-fit (WORLD_HEIGHT bound)
+  needlessly guttered whenever availH<600 (<~791 @390) — so slots in ~754–791 that
+  the fill-width era showed edge-to-edge+goal got regressed to gutters. FIX: bound
+  scale by availH/GOAL.y (1500) not availH/WORLD_HEIGHT (1600), so only the dead
+  strip below the goal crops (hidden by matte) and edge-to-edge is restored as soon
+  as the GOAL fits — strictly more edge-to-edge than min-fit at every height, goal
+  ALWAYS visible. @390: 620→gutter(ratio .75)/goal✓, 700→gutter(.89)/goal✓,
+  750→near-edge(.98)/goal✓, ≥754→EDGE/goal✓. Chrome shave was NOT the culprit
+  (it grew availH). Note: goalGlow/basket are drawn at fixed GOAL (1500) for all
+  levels — separate pre-existing visual-goal-doesn't-move issue, not touched.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless
