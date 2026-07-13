@@ -1406,6 +1406,7 @@ export class MachineSim extends Scene {
     this.updateChips();
     this.updateBanner();
     this.checkTweenLeak();
+    this.updateFitInfo(); // mod-only fit-vs-render diagnostic
 
     // Rolling-loop lifecycle, driven by this.playing every frame: the loop stops
     // within one frame of a run ending on ANY path (natural end, reset, new run).
@@ -1473,7 +1474,38 @@ export class MachineSim extends Scene {
     this.cam.scale = Phaser.Math.Linear(this.cam.scale, target.scale, k);
     this.cam.ox = Phaser.Math.Linear(this.cam.ox, target.ox, k);
     this.cam.oy = Phaser.Math.Linear(this.cam.oy, target.oy, k);
+    // Determinism: once idle and essentially settled, SNAP exactly to the fit so
+    // the render can never persist in a stale, partly-transitioned state (a wider,
+    // off-center board decaying from RUN_ZOOM / follow-cam). At idle, render == fit.
+    if (
+      !this.playing &&
+      Math.abs(this.cam.scale - target.scale) < 0.004 &&
+      Math.abs(this.cam.ox - target.ox) < 1 &&
+      Math.abs(this.cam.oy - target.oy) < 1
+    ) {
+      this.cam.scale = target.scale;
+      this.cam.ox = target.ox;
+      this.cam.oy = target.oy;
+    }
     this.world.setScale(this.cam.scale).setPosition(this.cam.ox + this.shakeX, this.cam.oy);
+  }
+
+  /** Mod-only diagnostic: FIT (what boardFit computed) vs RENDER (the live world
+   *  container transform), so a fit/render divergence is never silent again. */
+  private updateFitInfo(): void {
+    if (!this.isModerator) return;
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const availH = Math.max(120, h - HUD_H - ACTION_H - this.trayH);
+    const leftGut = Math.round(this.world.x);
+    const rightGut = Math.round(w - (this.world.x + WORLD_WIDTH * this.world.scaleX));
+    const goalScr = this.world.y + GOAL.y * this.world.scaleX;
+    const gv = goalScr <= this.boardTop + this.boardAreaH + 0.5;
+    this.fitInfo.setText(
+      `${Math.round(w)}x${Math.round(h)} av${Math.round(availH)} tray${Math.round(this.trayH)}\n` +
+        `s ${this.fitScale.toFixed(3)}/${this.world.scaleX.toFixed(3)} ox ${Math.round(this.boardInsetX)}/${Math.round(this.world.x)}\n` +
+        `gut L${leftGut} R${rightGut} goal${gv ? 'Y' : 'N'}`
+    );
   }
 
   // ======================================================================
@@ -2084,14 +2116,6 @@ export class MachineSim extends Scene {
     this.boardAreaH = fit.boardAreaH;
     this.boardInsetX = fit.insetX;
     const boardBottom = this.boardTop + this.boardAreaH;
-
-    // Mod-only readout of the ACTUAL slot the webview handed us + the fit decision.
-    const availH = Math.max(120, height - HUD_H - ACTION_H - this.trayH);
-    const edge = this.boardInsetX <= BOARD_INSET / 2 + 0.5;
-    const goalOnScreen = this.boardTop + GOAL.y * this.fitScale <= boardBottom + 0.5;
-    this.fitInfo.setText(
-      `${Math.round(width)}x${Math.round(height)} av${Math.round(availH)} tray${Math.round(this.trayH)} s${this.fitScale.toFixed(3)} ${edge ? 'EDGE' : 'GUT'} goal${goalOnScreen ? 'Y' : 'N'}`
-    );
 
     if (!this.playing) {
       this.cam = this.idleCam();

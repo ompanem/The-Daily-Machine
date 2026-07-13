@@ -56,6 +56,23 @@ describe('idle board fit — whole world always visible, nothing clipped', () =>
     }
   });
 
+  it('centers the board: insetX splits the leftover width symmetrically', () => {
+    // Guards fit-vs-render centering: the left inset must equal the right gutter,
+    // so a correctly-rendered world (world.x = insetX, world.scaleX = scale) is
+    // centered. An off-center board on-device therefore means render != fit.
+    for (const [w, h] of [
+      [375, 596],
+      [1400, 900],
+      [700, 950],
+      [390, 844],
+    ] as const) {
+      const fit = computeBoardFit(w, h, HUD, ACTION, th(w), INSET, CAP);
+      const rightGutter = w - (fit.insetX + WORLD_WIDTH * fit.scale);
+      expect(fit.insetX).toBeCloseTo(rightGutter, 6); // symmetric ⇒ centered
+      expect(fit.insetX).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it('the ~700px desktop webview no longer crops the goal (the regression)', () => {
     const fit = computeBoardFit(700, 950, HUD, ACTION, th(700), INSET, CAP);
     expect(goalVisible(fit)).toBe(true);
