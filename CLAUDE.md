@@ -193,6 +193,20 @@ highlights what broke and who placed it.
   750→near-edge(.98)/goal✓, ≥754→EDGE/goal✓. Chrome shave was NOT the culprit
   (it grew availH). Note: goalGlow/basket are drawn at fixed GOAL (1500) for all
   levels — separate pre-existing visual-goal-doesn't-move issue, not touched.
+- (FIT-VS-RENDER + MOBILE EDGE-TO-EDGE) Off-center board on live phone: fit math is
+  provably centered (insetX symmetric, unit-tested), so divergence = RENDER != fit.
+  updateCamera now SNAPS to the fit once idle+settled (no stale RUN_ZOOM/follow-cam
+  decay); fitInfo readout prints FIT vs RENDER live (s fit/rend, ox fit/rend, gut
+  L/R) — mod-only. THEN, per explicit call "width wins on mobile": boardFit gained a
+  PHONE branch (width<=PHONE_MAX_W=500 → fill-to-width edge-to-edge, top-anchor,
+  goal may drop below fold; >500 incl. ~700px desktop webview → goal-aware whole
+  board, NO leak since 500<700). Crop affordance: gradient + "▼ goal" chevron at the
+  crop edge (cropHint) + ONE first-load reveal pan (introPanT: drift down to goal,
+  hold, settle top; cancels on first pointerdown). @375x596: BEFORE gutters(.74)/
+  goal-visible → AFTER EDGE(.98,inset3)/goal-below-fold+hint. Tall phones + desktop
+  unchanged. boardFit.test.ts rewritten for the mobile-fills-width/desktop-whole
+  contract (78 tests). NOTE: mod-only fitInfo readout still shipping — strip before
+  final submit once dims are confirmed.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless

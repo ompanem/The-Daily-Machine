@@ -31,7 +31,7 @@ import type {
 import { COLORS, CSS, UI, GRID_MINOR, GRID_MAJOR } from '../render/theme';
 import { generateTextures, TEX } from '../render/textures';
 import { buildPartView, type PartView } from '../render/partViews';
-import { computeBoardFit } from '../render/boardFit';
+import { computeBoardFit, goalVisible } from '../render/boardFit';
 import { PlacementMachine } from '../placement/machine';
 import { SFX } from '../audio/sound';
 
@@ -42,6 +42,10 @@ const ACTION_H = 50; // action row; buttons are ACTION_H-6 = 44 (min touch targe
 // desktop it grows only up to MAX_BOARD_W, then centers on the blueprint backdrop.
 const BOARD_INSET = 6; // total horizontal inset (px) — playfield width = viewport - this
 const MAX_BOARD_W = 720; // desktop cap; below this the board fills the width
+// At/below this viewport width the board fills the width edge-to-edge (mobile,
+// width wins); above it the whole board is shown goal-aware (desktop). Set well
+// below the ~700px Reddit desktop webview so that path stays whole-board.
+const PHONE_MAX_W = 500;
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
@@ -127,6 +131,17 @@ export class MachineSim extends Scene {
   // surround around the framed playfield reads as workshop blueprint, never dead
   // gutter — "the board is the app" on both a 375px phone and a wide desktop.
   private backdrop!: Phaser.GameObjects.Graphics;
+
+  // Mobile edge-to-edge: when the goal falls below the fold on a short slot, a
+  // crop hint (gradient + chevron) marks "more below" and the camera does ONE
+  // first-load reveal pan (drift down to the goal, then settle at the top).
+  private goalCropped = false;
+  private cropHint!: Phaser.GameObjects.Container;
+  private cropGrad!: Phaser.GameObjects.Graphics;
+  private cropChevron!: Phaser.GameObjects.Text;
+  private introPanT = 0; // 0 = settled at top, 1 = goal revealed (bottom)
+  private introPanStarted = false;
+  private introTween: Phaser.Tweens.Tween | undefined = undefined;
 
   // Tray/card metrics, recomputed per breakpoint in computeTrayMetrics().
   private trayH = 96;
@@ -275,6 +290,7 @@ export class MachineSim extends Scene {
     this.setupChips();
     this.setupActionButtons();
     this.setupSoundToggle();
+    this.setupCropHint();
 
     this.refreshLayout();
     this.scale.on('resize', () => this.refreshLayout());
@@ -1408,6 +1424,15 @@ export class MachineSim extends Scene {
     this.checkTweenLeak();
     this.updateFitInfo(); // mod-only fit-vs-render diagnostic
 
+    // Mobile crop affordance: kick off the one-time reveal pan once the board is
+    // real, and show the "more below" hint at idle (hidden while the pan reveals).
+    if (this.goalCropped) {
+      if (this.state && !this.introPanStarted && !this.playing) this.startIntroPan();
+      this.cropHint.setVisible(!this.playing && this.introPanT < 0.08);
+    } else {
+      this.cropHint.setVisible(false);
+    }
+
     // Rolling-loop lifecycle, driven by this.playing every frame: the loop stops
     // within one frame of a run ending on ANY path (natural end, reset, new run).
     if (this.playing) SFX.roll(Math.min(1, this.marbleSpeed() / 14));
@@ -1444,10 +1469,15 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private idleCam(): Cam {
-    // Fill width (ox = boardInsetX) and top-anchor the world (oy = boardTop) so
-    // the spawn/marble stay visible; a taller-than-slot world crops at the bottom
-    // matte. When the whole board fits, it exactly fills the window.
-    return { scale: this.fitScale, ox: this.boardInsetX, oy: this.boardTop };
+    // Top-anchored (oy = boardTop) so the spawn/marble stay visible; on a cropped
+    // mobile slot the first-load reveal pan blends toward a goal-revealed anchor
+    // (world shifted up so the goal sits near the bottom edge), then settles back.
+    let oy = this.boardTop;
+    if (this.goalCropped && this.introPanT > 0) {
+      const revealOy = this.boardTop + this.boardAreaH - GOAL.y * this.fitScale - 20;
+      oy = Phaser.Math.Linear(this.boardTop, revealOy, this.introPanT);
+    }
+    return { scale: this.fitScale, ox: this.boardInsetX, oy };
   }
 
   private followCam(mx: number, my: number): Cam {
@@ -1699,6 +1729,61 @@ export class MachineSim extends Scene {
     this.soundIcon.setText(SFX.isMuted() ? '🔇' : '🔈').setAlpha(SFX.isMuted() ? 0.6 : 1);
   }
 
+  /**
+   * "More below" affordance for the mobile edge-to-edge crop: a downward-darkening
+   * gradient + a ▼ goal chevron pinned to the bottom crop edge, shown only when the
+   * goal is below the fold at idle. Geometry is set in refreshCropHint().
+   */
+  private setupCropHint(): void {
+    this.cropGrad = this.add.graphics();
+    this.cropChevron = this.add
+      .text(0, -6, '▼ goal', { fontFamily: 'Arial Black', fontSize: '12px', color: CSS.dim })
+      .setOrigin(0.5, 1);
+    this.cropHint = this.add.container(0, 0, [this.cropGrad, this.cropChevron]).setDepth(DEPTH_ACTION + 1).setVisible(false);
+    this.tweens.add({ targets: this.cropChevron, y: 0, alpha: 0.55, duration: 750, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+  }
+
+  /**
+   * ONE first-load reveal pan on a cropped mobile slot: after a beat, drift down
+   * to show the goal, hold, then settle back at the top. Camera-side only (blends
+   * idleCam.oy via introPanT); cancels on the first interaction.
+   */
+  private startIntroPan(): void {
+    if (this.introPanStarted || !this.goalCropped || this.playing) return;
+    this.introPanStarted = true;
+    this.introPanT = 0;
+    this.introTween = this.tweens.add({
+      targets: this,
+      introPanT: 1,
+      delay: 500, // hold at the top first
+      duration: 1200, // drift down to the goal
+      hold: 800, // linger on the goal
+      yoyo: true, // …then settle back to the top
+      ease: 'Sine.inOut',
+    });
+  }
+
+  /** Abort the reveal pan (first interaction) and settle immediately at the top. */
+  private cancelIntroPan(): void {
+    if (!this.introTween) return;
+    this.introTween.stop();
+    this.introTween = undefined;
+    this.introPanT = 0;
+  }
+
+  /** Redraw + reposition the crop hint for the current layout (visibility is
+   *  driven per-frame in update, since it depends on play state + the reveal pan). */
+  private refreshCropHint(width: number, boardBottom: number): void {
+    this.cropHint.setPosition(width / 2, boardBottom);
+    const g = this.cropGrad;
+    g.clear();
+    // Fake a gradient with thin stacked rows: transparent up top → dark at the edge.
+    const H = 48;
+    for (let i = 0; i < H; i++) {
+      g.fillStyle(COLORS.bgDeep, 0.55 * (i / H)).fillRect(-width / 2, -H + i, width, 1);
+    }
+  }
+
   private toggleSound(): void {
     SFX.resume(); // this tap is a user gesture — unlock audio if it wasn't yet
     const muted = SFX.toggleMuted();
@@ -1837,6 +1922,8 @@ export class MachineSim extends Scene {
   // ======================================================================
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
+    this.cancelIntroPan(); // the viewer is engaging — stop the first-load reveal pan
+
     // SELECTED: the handle and chips have their own handlers; a press on/near the
     // body grabs it to move; a press on empty board (valid ghost) confirms on up.
     if (this.machine.selected) {
@@ -2110,12 +2197,13 @@ export class MachineSim extends Scene {
     // fit-to-height). A tall phone fills the width edge-to-edge; a short/wide slot
     // (incl. the ~700px desktop webview) shows the whole board with side gutters.
     // World dimensions never change — this is all camera-side scale/offset.
-    const fit = computeBoardFit(width, height, HUD_H, ACTION_H, this.trayH, BOARD_INSET, MAX_BOARD_W);
+    const fit = computeBoardFit(width, height, HUD_H, ACTION_H, this.trayH, BOARD_INSET, MAX_BOARD_W, PHONE_MAX_W);
     this.fitScale = fit.scale;
     this.boardTop = fit.boardTop; // board sits directly under the HUD; slack (if any) is below
     this.boardAreaH = fit.boardAreaH;
     this.boardInsetX = fit.insetX;
     const boardBottom = this.boardTop + this.boardAreaH;
+    this.goalCropped = !goalVisible(fit); // drives the crop hint + first-load reveal pan
 
     if (!this.playing) {
       this.cam = this.idleCam();
@@ -2168,6 +2256,8 @@ export class MachineSim extends Scene {
     this.trayContent.x = this.clampTray(this.trayContent.x);
     this.trayTargetX = this.trayContent.x;
     // The floating ✓/✕ chips are positioned per-frame beside the part (updateChips).
+
+    this.refreshCropHint(width, boardBottom); // "more below" hint at the crop edge
   }
 
   /** Re-draw every tray card at the current breakpoint size. */
