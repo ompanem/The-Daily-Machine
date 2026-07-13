@@ -148,6 +148,12 @@ highlights what broke and who placed it.
   (≥~786px @375) show the whole board with no gutter. Follow-up if it bites in
   playtest: clamped idle drag-pan. Report — playfield/viewport: 375→369/375,
   430→424/430.
+- (3-DESKTOP) MAX_BOARD_W 560→720 + shaved vertical chrome (ACTION_H 54→50 w/
+  button ACTION_H-6=44; TRAY_PAD_V 12→8) so the board grows when the window has
+  room. A portrait 0.64-aspect board is HEIGHT-bound on short/wide desktop, so at
+  1400×900 the gain is modest (board 427×667 → 435×679, still whole-board-visible,
+  no crop/pan/world change); the cap raise pays off on TALL windows (1400×1300:
+  560×875 → 691×1079). Mobile board width unchanged; slightly less vertical crop.
 - ALL production-cleanup workstreams (1,2,3,6) DONE + committed. Gates green, 66
   tests. Hackathon submission deadline 2026-07-15.
 - OUTSTANDING: live-webview visual + audio pass is UNVERIFIED here — no headless

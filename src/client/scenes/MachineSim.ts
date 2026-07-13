@@ -35,12 +35,12 @@ import { PlacementMachine } from '../placement/machine';
 import { SFX } from '../audio/sound';
 
 const HUD_H = 44;
-const ACTION_H = 54;
+const ACTION_H = 50; // action row; buttons are ACTION_H-6 = 44 (min touch target)
 // The playfield spans the viewport WIDTH at phone widths (fit-to-width), inset a
 // few px so the riveted frame reads flush without touching the very edge. On
 // desktop it grows only up to MAX_BOARD_W, then centers on the blueprint backdrop.
 const BOARD_INSET = 6; // total horizontal inset (px) — playfield width = viewport - this
-const MAX_BOARD_W = 560; // desktop cap; below this the board fills the width
+const MAX_BOARD_W = 720; // desktop cap; below this the board fills the width
 const GHOST_LIFT = 80; // ghost floats this many screen px above the FINGER (touch only)
 const RUN_ZOOM = 1.4;
 const GHOST_LERP = 0.4; // ghost eases toward its target (smooths throttled moves)
@@ -69,7 +69,7 @@ const TRAY_FLING = 9; // release velocity -> fling distance multiplier
 const CARD_GAP = 6; // horizontal gap between adjacent tray cards
 const CARD_MIN_W = 64; // smallest card (very narrow phones)
 const CARD_MAX_W = 96; // largest card (desktop)
-const TRAY_PAD_V = 12; // vertical padding above+below the card row inside the tray
+const TRAY_PAD_V = 8; // vertical padding above+below the card row inside the tray
 const TRAY_EDGE = 8; // left/right content padding (absorbed by centering)
 
 // Input depths so the action row / place panel win hit-testing over the tray.
@@ -1621,9 +1621,9 @@ export class MachineSim extends Scene {
   private trayBaseY = 0;
 
   private setupActionButtons(): void {
-    // ACTION_H - 10 = 44 (min touch target height).
-    this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 10, COLORS.portalB, () => this.runLocalTest());
-    this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 10, 0x8a5cff, () => void this.runOfficial());
+    // ACTION_H - 6 = 44 (min touch target height).
+    this.testBtn = this.makeButton('▶ TEST RUN', 132, ACTION_H - 6, COLORS.portalB, () => this.runLocalTest());
+    this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 6, 0x8a5cff, () => void this.runOfficial());
     this.testBtn.container.setDepth(DEPTH_ACTION);
     this.officialBtn.container.setDepth(DEPTH_ACTION);
   }
