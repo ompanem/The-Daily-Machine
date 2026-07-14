@@ -26,8 +26,10 @@ export type DecrementResponse = {
 import type { Keyframe, SimOutcome } from "./sim/types";
 import type { PlacedPart } from "./placement";
 
+/** A stored official run, ready to replay. */
 export type OfficialRunResponse = {
   type: "official-run";
+  status: "ok";
   postId: string;
   /** UTC day this run was simulated for (labels the replay). */
   day: string;
@@ -40,11 +42,24 @@ export type OfficialRunResponse = {
   /** Board size (placed-part count) this run was simulated against — for staleness. */
   partCount: number;
   /** Level-geometry revision this run was simulated against; a mismatch with the
-   *  current GEOMETRY_REVISION invalidates the cache (recompute, don't replay). */
+   *  current GEOMETRY_REVISION means it must NOT be replayed (see NoOfficialRunResponse). */
   geomVersion: number;
-  /** true if served from Redis, false if simulated fresh on this request. */
+  /** true if served from Redis (always — the endpoint never simulates). */
   cached: boolean;
 };
+
+/**
+ * Nothing to replay: the daily job has not run for this post/level yet, or the
+ * stored run was simulated against older geometry and is discarded rather than
+ * replayed on a board it no longer matches. The endpoint NEVER fresh-simulates
+ * to fill this gap — that would just be TEST RUN wearing a different label.
+ */
+export type NoOfficialRunResponse = {
+  type: "official-run";
+  status: "none";
+};
+
+export type OfficialRunResult = OfficialRunResponse | NoOfficialRunResponse;
 
 // --- Daily run report ----------------------------------------------------
 

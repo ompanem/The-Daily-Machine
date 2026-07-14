@@ -54,6 +54,7 @@ export function officialRunRecord(
 ): Omit<OfficialRunResponse, 'cached'> {
   return {
     type: 'official-run',
+    status: 'ok',
     postId,
     day,
     seed: result.seed,
