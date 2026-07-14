@@ -10,7 +10,6 @@ import {
   GOAL_RADIUS,
   SPAWN,
   GOAL,
-  GOAL_VIS_CLEARANCE,
   getLevel,
   buildRunLevel,
   seedForDay,
@@ -217,10 +216,6 @@ export class MachineSim extends Scene {
   private toast!: Phaser.GameObjects.Text;
   private bannerText!: Phaser.GameObjects.Text;
   private hudBar!: Phaser.GameObjects.Graphics;
-  /** Moderator-only readout of the actual webview slot + board-fit decision, so a
-   *  hidden-iframe-dimension surprise (like the desktop crop) is diagnosable in
-   *  the live app without devtools. Gated by isModerator; invisible to players. */
-  private fitInfo!: Phaser.GameObjects.Text;
   private dailyReport: DailyRunReport | null = null;
   private nextRunUtc = 0;
   private lastBannerSec = -1;
@@ -240,9 +235,6 @@ export class MachineSim extends Scene {
   private officialBtn!: Btn;
   private soundToggle!: Phaser.GameObjects.Container;
   private soundIcon!: Phaser.GameObjects.Text;
-
-  /** Gate for mod-only client UI; set from MachineStateResponse.isModerator. */
-  private isModerator = false;
 
   // particles
   private dust!: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -622,10 +614,6 @@ export class MachineSim extends Scene {
   }
 
   private updateHud(): void {
-    // Keep the mod-only-UI gate in sync with the latest authoritative state.
-    this.isModerator = this.state?.isModerator ?? this.isModerator;
-    this.fitInfo?.setVisible(this.isModerator); // mod-only board-fit diagnostics
-
     // Left chip: this player's one-part-per-day placement status.
     const placed = this.state?.hasPlacedToday ?? false;
     this.pointsChipText
@@ -1439,7 +1427,6 @@ export class MachineSim extends Scene {
     this.updateChips();
     this.updateBanner();
     this.checkTweenLeak();
-    this.updateFitInfo(); // mod-only fit-vs-render diagnostic
 
     // Mobile crop affordance: kick off the one-time reveal pan once the board is
     // real, and show the "more below" hint at idle (hidden while the pan reveals).
@@ -1537,24 +1524,6 @@ export class MachineSim extends Scene {
     this.world.setScale(this.cam.scale).setPosition(this.cam.ox + this.shakeX, this.cam.oy);
   }
 
-  /** Mod-only diagnostic: FIT (what boardFit computed) vs RENDER (the live world
-   *  container transform), so a fit/render divergence is never silent again. */
-  private updateFitInfo(): void {
-    if (!this.isModerator) return;
-    const w = this.scale.width;
-    const h = this.scale.height;
-    const availH = Math.max(120, h - HUD_H - ACTION_H - this.trayH);
-    const leftGut = Math.round(this.world.x);
-    const rightGut = Math.round(w - (this.world.x + WORLD_WIDTH * this.world.scaleX));
-    const goalScr = this.world.y + (GOAL.y + GOAL_VIS_CLEARANCE) * this.world.scaleX;
-    const gv = goalScr <= this.boardTop + this.boardAreaH + 0.5;
-    this.fitInfo.setText(
-      `${Math.round(w)}x${Math.round(h)} av${Math.round(availH)} tray${Math.round(this.trayH)}\n` +
-        `s ${this.fitScale.toFixed(3)}/${this.world.scaleX.toFixed(3)} ox ${Math.round(this.boardInsetX)}/${Math.round(this.world.x)}\n` +
-        `gut L${leftGut} R${rightGut} goal${gv ? 'Y' : 'N'}`
-    );
-  }
-
   // ======================================================================
   // ui: hud, tray, buttons, place panel
   // ======================================================================
@@ -1587,13 +1556,6 @@ export class MachineSim extends Scene {
       .text(0, 0, '', { fontFamily: 'Arial Black', fontSize: '13px', color: CSS.chalk, backgroundColor: '#0d1b2acc', padding: { x: 5, y: 2 } })
       .setOrigin(0.5, 1)
       .setDepth(DEPTH_PANEL)
-      .setVisible(false);
-
-    // Mod-only board-fit diagnostics (see field doc); text set in refreshLayout.
-    this.fitInfo = this.add
-      .text(6, HUD_H + 2, '', { fontFamily: 'monospace', fontSize: '9px', color: '#7fd6ff', backgroundColor: '#0d1b2acc', padding: { x: 3, y: 1 } })
-      .setOrigin(0, 0)
-      .setDepth(DEPTH_PANEL + 5)
       .setVisible(false);
   }
 

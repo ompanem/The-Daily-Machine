@@ -205,8 +205,8 @@ highlights what broke and who placed it.
   hold, settle top; cancels on first pointerdown). @375x596: BEFORE gutters(.74)/
   goal-visible → AFTER EDGE(.98,inset3)/goal-below-fold+hint. Tall phones + desktop
   unchanged. boardFit.test.ts rewritten for the mobile-fills-width/desktop-whole
-  contract (78 tests). NOTE: mod-only fitInfo readout still shipping — strip before
-  final submit once dims are confirmed.
+  contract (78 tests). The mod-only fitInfo readout confirmed the live dims and
+  has since been STRIPPED (see the debug-strip note at the end).
 - (GOAL MOVED UP — the real fix) Audit found the goal is a NON-PHYSICAL success
   check (simulate checks marble-in-radius; not a body — moving it changes NO
   trajectory), and it sat at world y=1500 in a 1600 world for no physics reason.
@@ -243,5 +243,18 @@ highlights what broke and who placed it.
   `devvit playtest` and eyeball: HUD copy at 375px, the blueprint backdrop +
   docked mute + tray cards at 375px AND desktop, and listen to the new cues
   (especially that the rolling loop always stops).
-- Open decisions: none blocking. `isModerator` field is wired end-to-end but
-  currently only future-use (force-run is menu-only); it's the ready gate.
+- (DEBUG STRIP — production clean) The mod-only `fitInfo` readout is GONE: readout
+  text, its per-frame update loop, the isModerator gate for it, and the client
+  `isModerator` field + its state sync (its only reader was fitInfo) all removed;
+  the orphaned GOAL_VIS_CLEARANCE import went with it. Swept the client: zero
+  `fitInfo`, zero "DEV TOOLS (remove before submission)" banners, zero DEV_*/DEBUG_*
+  flags, zero console.log, zero debug-facing rendering. KEPT (not debug UI — console
+  -only regression guards that render nothing and fire only on a real bug): the
+  tween-leak `console.warn` and `assertRotationApplied`; plus `console.error` on
+  genuine fetch failures.
+- OPEN (perf, not blocking): server-side `MachineStateResponse.isModerator` +
+  `currentUserIsModerator()` in machine.ts now have NO consumer (fitInfo was the
+  only one), yet cost reddit.getCurrentUsername() + getModerators() on EVERY
+  buildMachineState — i.e. every machine-state fetch AND every place-part, on the
+  hot placement path. Left in place as the documented mod-only-UI "ready gate";
+  remove it if no mod UI is planned before submit.
