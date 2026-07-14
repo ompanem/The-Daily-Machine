@@ -105,9 +105,14 @@ highlights what broke and who placed it.
   debited; two simultaneous placements by one user could both pass.
 - Dev tools have been stripped (workstream 1). The one surviving moderator
   tool is "Run the machine now" (post ··· menu, forUserType:"moderator" →
-  /internal/menu/force-daily-run). Mod-only client UI gates on
-  `MachineStateResponse.isModerator` (computed by `currentUserIsModerator`
-  in machine.ts; best-effort, false on any lookup failure).
+  /internal/menu/force-daily-run) — gated by Reddit's OWN forUserType, so it
+  needs no app-side moderator check. There is deliberately NO isModerator in
+  machine-state and no currentUserIsModerator(): they were removed once their
+  only consumer (the fitInfo debug readout) was stripped, since they cost
+  reddit.getCurrentUsername()+getModerators() on EVERY buildMachineState —
+  i.e. every machine-state fetch AND every place-part, on the hot placement
+  path. If mod-only client UI is ever added, reintroduce the check there and
+  keep it OFF the placement path.
 - Rotation lesson: discrete controls (rotate) apply directly via
   `setRotation`, never through the position lerp — a lerp-only binding
   once made rotation silently fail.
@@ -119,7 +124,8 @@ highlights what broke and who placed it.
   on a miss; (1) STRIP dev tools — removed DEV_PERF/DEV_HITVIZ/DEV_PHYSVIZ flags,
   HITVIZ/physViz overlays, in-scene 🛠 panel + /api/dev/*, and the two dev menu
   items; KEPT force-daily-run (relabeled "Run the machine now"); added
-  `isModerator` to machine-state as the mod-only-UI gate; (2) HUD copy pass —
+  `isModerator` to machine-state as the mod-only-UI gate (SINCE REMOVED — see the
+  final debug-strip note); (2) HUD copy pass —
   per-state banner ("⏳ first run in …" pre-run), outcomeLabel() (no sim jargon),
   de-jargoned toasts (dropped keyframe hash), toast wordWraps to viewport;
   (3) layout recomposition — full-viewport blueprint backdrop (drawBackdrop) so
@@ -252,9 +258,14 @@ highlights what broke and who placed it.
   -only regression guards that render nothing and fire only on a real bug): the
   tween-leak `console.warn` and `assertRotationApplied`; plus `console.error` on
   genuine fetch failures.
-- OPEN (perf, not blocking): server-side `MachineStateResponse.isModerator` +
-  `currentUserIsModerator()` in machine.ts now have NO consumer (fitInfo was the
-  only one), yet cost reddit.getCurrentUsername() + getModerators() on EVERY
-  buildMachineState — i.e. every machine-state fetch AND every place-part, on the
-  hot placement path. Left in place as the documented mod-only-UI "ready gate";
-  remove it if no mod UI is planned before submit.
+- (SERVER isModerator REMOVED — latency win, closes the note above) Once fitInfo
+  went, `MachineStateResponse.isModerator` and `currentUserIsModerator()` had zero
+  consumers but still cost reddit.getCurrentUsername()+getModerators() on EVERY
+  buildMachineState (every machine-state fetch AND every place-part, on the hot
+  placement path). Both removed, plus the now-unused reddit/context imports in
+  machine.ts. No mod client UI is shipping, and "Run the machine now" is gated by
+  Reddit's own forUserType, so nothing needed it. buildMachineState is now pure
+  Redis: getAllParts + hasPlacedToday + getLevelNumber.
+- SEALED FINAL BUILD: nothing debug-facing renders; no dev flags/banners/console
+  .log; the only console output is the tween-leak + rotation regression guards and
+  fetch-failure console.errors. Gates green (type-check, lint, build, 82 tests).

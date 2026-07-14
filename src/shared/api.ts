@@ -90,9 +90,6 @@ export type MachineStateResponse = {
   hasPlacedToday: boolean;
   /** Board capacity for the current level; placement closes at this many parts. */
   maxParts: number;
-  /** True if the requesting user moderates this subreddit — the gate for any
-   *  mod-only client UI. Best-effort; false on any lookup hiccup. */
-  isModerator: boolean;
 };
 
 /**
