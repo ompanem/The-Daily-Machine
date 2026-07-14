@@ -1,86 +1,304 @@
+/* The Daily Machine — splash (feed view). Blueprint-workshop theme, matching the
+   game palette. Pure CSS/SVG, no Phaser. Mobile-first (fills a 375px feed card),
+   scales up cleanly on desktop. */
+
+:root {
+  --bg: #0d1b2a;
+  --bg-board: #0a1622;
+  --panel: #102030;
+  --grid-minor: #17324a;
+  --grid-major: #2b5f86;
+  --brass: #d4a24e;
+  --brass-light: #f0c37a;
+  --brass-dark: #9c7434;
+  --steel: #8a94a6;
+  --steel-dark: #556074;
+  --chalk: #f2f4f0;
+  --dim: #9fb2c4;
+  --green: #4bd07a;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica,
-    Arial, sans-serif;
-  color: #000000;
+}
+
+html,
+body {
+  height: 100%;
 }
 
 .app {
-  display: flex;
   position: relative;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
   height: 100vh;
-  margin: 0;
-  gap: 16px;
+  overflow: hidden;
+  color: var(--chalk);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Blueprint grid: faint minor lines + brighter major lines over the deep bg. */
+  background-color: var(--bg);
+  background-image:
+    linear-gradient(#17324a55 1px, transparent 1px),
+    linear-gradient(90deg, #17324a55 1px, transparent 1px),
+    linear-gradient(#2b5f8644 1px, transparent 1px),
+    linear-gradient(90deg, #2b5f8644 1px, transparent 1px);
+  background-size:
+    26px 26px,
+    26px 26px,
+    104px 104px,
+    104px 104px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
-.snoo {
-  object-fit: contain;
-  width: 50%;
-  max-width: 250px;
-  margin: 0 auto;
+/* Soft radial vignette so the centred content reads as lit on the blueprint. */
+.app::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(120% 80% at 50% 38%, transparent 40%, #0a1622cc 100%);
 }
 
-.content {
+.stage {
+  position: relative;
+  z-index: 1;
+  height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px 20px 20px;
+  text-align: center;
+}
+
+/* --- hero: motif + title + hook ---------------------------------------- */
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.motif {
+  width: 74px;
+  height: 74px;
+  filter: drop-shadow(0 2px 6px #00000066);
+}
+
+.gear {
+  transform-origin: 50px 50px;
+  animation: spin 14s linear infinite;
+}
+
+.marble {
+  transform-origin: 50px 50px;
+  /* subtle bob so the marble looks live even before the roller kicks in */
+  animation: bob 2.4s ease-in-out infinite;
 }
 
 .title {
-  font-size: 1.5em;
-  font-weight: bold;
-  text-align: center;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  line-height: 1.05;
+  color: var(--chalk);
+  text-shadow: 0 0 18px #2b5f8677;
 }
 
-.description {
-  font-size: 1em;
-  text-align: center;
-  color: #5c6c74;
+.hook {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--dim);
+  max-width: 30ch;
 }
 
-.code {
-  background-color: #e5ebee;
-  padding: 2px 4px;
-  border-radius: 4px;
+.hook-strong {
+  color: var(--brass-light);
+  font-weight: 700;
 }
 
-.start-button {
-  background-color: #d93900;
-  color: #ffffff;
+/* --- live status card -------------------------------------------------- */
+.status {
+  width: 100%;
+  max-width: 320px;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-  border: none;
-  padding: 6px 16px;
-  height: 28px;
-  font-size: 1.1em;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid #8a94a655;
   border-radius: 12px;
-  cursor: pointer;
-  transition: background-color 0.2s ease;
+  background: #10203099;
 }
 
-.footer {
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+.status-row {
   display: flex;
-  gap: 12px;
-  font-size: 0.8em;
-  color: #666666;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
 }
 
-.docs-link {
+.chip {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--chalk);
+  background: #0d1b2a99;
+  border: 1px solid #55607488;
+  border-radius: 8px;
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+
+.chip.next {
+  color: var(--dim);
+}
+
+#countdown {
+  color: var(--brass-light);
+  font-weight: 700;
+}
+
+.dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--green);
+  vertical-align: middle;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+/* --- build button ------------------------------------------------------ */
+.build-button {
+  appearance: none;
+  border: none;
   cursor: pointer;
+  color: #1a1206;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  padding: 14px 40px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--brass-light), var(--brass));
+  box-shadow:
+    0 3px 0 var(--brass-dark),
+    0 8px 22px #d4a24e44;
+  transition:
+    transform 0.06s ease,
+    box-shadow 0.06s ease;
 }
 
-.divider {
-  color: rgba(0, 0, 0, 0.1);
+.build-button .play {
+  font-size: 15px;
+}
+
+.build-button:active {
+  transform: translateY(2px);
+  box-shadow:
+    0 1px 0 var(--brass-dark),
+    0 4px 12px #d4a24e33;
+}
+
+/* --- idle roller (marble rolling across a ramp) ------------------------ */
+.ramp {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  height: 18px;
+  margin-top: 2px;
+  border-top: 2px solid #55607466;
+}
+
+.roller {
+  position: absolute;
+  top: -9px;
+  left: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffe9a8, #f0c37a 60%, #9c7434);
+  box-shadow: 0 1px 3px #00000066;
+  animation: roll 5.5s cubic-bezier(0.5, 0, 0.7, 1) infinite;
+}
+
+/* --- keyframes --------------------------------------------------------- */
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-2px);
+  }
+}
+
+@keyframes pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 #4bd07a88;
+  }
+  50% {
+    opacity: 0.5;
+    box-shadow: 0 0 0 4px #4bd07a00;
+  }
+}
+
+@keyframes roll {
+  0% {
+    left: 0;
+    transform: rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  92% {
+    opacity: 1;
+  }
+  100% {
+    left: calc(100% - 12px);
+    transform: rotate(540deg);
+    opacity: 0;
+  }
+}
+
+/* Desktop / larger cards: a touch more air, nothing stretched. */
+@media (min-width: 520px) {
+  .title {
+    font-size: 36px;
+  }
+  .motif {
+    width: 84px;
+    height: 84px;
+  }
+  .hook {
+    font-size: 14px;
+  }
+  .stage {
+    gap: 22px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gear,
+  .marble,
+  .dot,
+  .roller {
+    animation: none;
+  }
+  .roller {
+    opacity: 1;
+    left: 50%;
+  }
 }

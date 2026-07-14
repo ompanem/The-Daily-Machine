@@ -7,26 +7,68 @@
       name="viewport"
       content="initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, width=device-width, height=device-height, user-scalable=0"
     />
-    <title>devvit</title>
+    <title>The Daily Machine</title>
   </head>
   <body class="app">
-    <img class="snoo" src="/snoo.png" alt="Snoo" />
-    <div class="content">
-      <h1 class="title" id="title"></h1>
-      <p class="description">
-        Edit <span class="code">src/client/splash.ts</span> to get started.
-      </p>
-    </div>
-    <div>
-      <button class="start-button" id="start-button">Start</button>
-    </div>
-    <footer class="footer">
-      <div class="docs-link" tabindex="0" id="docs-link">Docs</div>
-      <span class="divider">|</span>
-      <div class="docs-link" tabindex="0" id="playtest-link">r/Devvit</div>
-      <span class="divider">|</span>
-      <div class="docs-link" tabindex="0" id="discord-link">Discord</div>
-    </footer>
+    <!-- blueprint grid + soft vignette (pure CSS, in splash.css) -->
+    <main class="stage">
+      <div class="hero">
+        <!-- turning gear + a marble resting in it -->
+        <svg class="motif" viewBox="0 0 100 100" aria-hidden="true">
+          <g class="gear">
+            <circle
+              class="teeth"
+              cx="50"
+              cy="50"
+              r="33"
+              fill="none"
+              stroke="#d4a24e"
+              stroke-width="14"
+              stroke-dasharray="7 13.7"
+            />
+            <circle cx="50" cy="50" r="27" fill="#9c7434" />
+            <circle cx="50" cy="50" r="20" fill="#0d1b2a" />
+            <circle cx="50" cy="50" r="6" fill="#556074" />
+          </g>
+          <circle class="marble" cx="50" cy="30" r="8" fill="url(#m)" />
+          <defs>
+            <radialGradient id="m" cx="0.35" cy="0.3" r="0.8">
+              <stop offset="0%" stop-color="#ffe9a8" />
+              <stop offset="60%" stop-color="#f0c37a" />
+              <stop offset="100%" stop-color="#9c7434" />
+            </radialGradient>
+          </defs>
+        </svg>
+
+        <h1 class="title">THE&nbsp;DAILY&nbsp;MACHINE</h1>
+        <p class="hook">
+          One part per player. One run per day.<br />
+          <span class="hook-strong">Build the machine together.</span>
+        </p>
+      </div>
+
+      <!-- live state (filled by splash.ts; falls back to a static line) -->
+      <div class="status" id="status" aria-live="polite">
+        <div class="status-row">
+          <span class="chip" id="level">Level&nbsp;—</span>
+          <span class="chip" id="parts">— / — parts</span>
+        </div>
+        <div class="status-row">
+          <span class="chip next"><span class="dot"></span>next run <span id="countdown">--:--:--</span></span>
+          <span class="chip" id="builders">👷 — today</span>
+        </div>
+      </div>
+
+      <button class="build-button" id="build-button">
+        <span class="play">▶</span> BUILD
+      </button>
+
+      <!-- idle marble rolling across a ramp (pure CSS) -->
+      <div class="ramp" aria-hidden="true">
+        <span class="roller"></span>
+      </div>
+    </main>
+
     <script type="module" src="splash.ts" defer></script>
   </body>
 </html>
