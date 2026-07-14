@@ -1,8 +1,5 @@
 import { Boot } from './scenes/Boot';
-import { GameOver } from './scenes/GameOver';
-import { Game as MainGame } from './scenes/Game';
 import { MachineSim } from './scenes/MachineSim';
-import { MainMenu } from './scenes/MainMenu';
 import * as Phaser from 'phaser';
 import { AUTO, Game } from 'phaser';
 import { Preloader } from './scenes/Preloader';
@@ -21,7 +18,9 @@ const config: Phaser.Types.Core.GameConfig = {
     width: 1024,
     height: 768,
   },
-  scene: [Boot, Preloader, MainMenu, MachineSim, MainGame, GameOver],
+  // Boot → Preloader → MachineSim. The feed splash is the entry point; the
+  // template MainMenu/Game/GameOver scenes were removed (dead loop, redundant now).
+  scene: [Boot, Preloader, MachineSim],
 };
 
 const StartGame = (parent: string) => {
