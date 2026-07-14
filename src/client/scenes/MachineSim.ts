@@ -218,6 +218,9 @@ export class MachineSim extends Scene {
   private hudBar!: Phaser.GameObjects.Graphics;
   private dailyReport: DailyRunReport | null = null;
   private nextRunUtc = 0;
+  /** True once a STORED official run exists to replay. Drives the OFFICIAL
+   *  button's enabled/greyed look; false until the first daily job lands. */
+  private officialRunReady = false;
   private lastBannerSec = -1;
   private tweenLeakFrame = 0;
   /** True while the rolling-loop voice is active (mirrors this.playing). */
@@ -323,6 +326,7 @@ export class MachineSim extends Scene {
     void this.loadState();
     void this.loadDailyReport();
     void this.loadSoundPref();
+    void this.refreshOfficialAvailability(); // greys OFFICIAL until a run exists
 
     // Multiplayer freshness: poll the cheap version signal so other players'
     // placements appear without a reload, plus an immediate check on tab focus.
@@ -453,6 +457,7 @@ export class MachineSim extends Scene {
    */
   private async pollVersion(): Promise<void> {
     if (this.placementInFlight || this.playing) return;
+    void this.refreshOfficialAvailability(); // no-op once a run exists
     const v = await this.fetchVersion();
     if (!v) return;
     if (v.lastPartId !== this.lastKnownPartId) {
@@ -671,6 +676,50 @@ export class MachineSim extends Scene {
     return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
   }
 
+  /** HH:MM until the next official run (the button label wants no seconds). */
+  private countdownHM(): string {
+    if (!this.nextRunUtc) return '—';
+    const sec = Math.floor(Math.max(0, this.nextRunUtc - Date.now()) / 1000);
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}`;
+  }
+
+  /**
+   * Is there a stored official run to replay? Cheap while the answer is "no" —
+   * the none-response is a few bytes — and once a run exists we stop asking, so
+   * the keyframe payload is fetched at most once here. Availability only ever
+   * goes none→ok in a session (ok→none needs a GEOMETRY_REVISION bump, which
+   * ships with a reload). Called on load and from the existing poll/visibility
+   * refresh, so the button re-enables on its own after the daily job.
+   */
+  private async refreshOfficialAvailability(): Promise<void> {
+    if (this.officialRunReady) return;
+    try {
+      const res = await this.timedFetch('/api/official-run');
+      if (!res.ok) return;
+      const data = (await res.json()) as OfficialRunResult;
+      if (data.status === 'ok') {
+        this.officialRunReady = true;
+        this.refreshOfficialButton();
+      }
+    } catch {
+      /* offline preview — leave the button as-is */
+    }
+  }
+
+  /**
+   * OFFICIAL is greyed while there is nothing stored to replay, and carries the
+   * countdown to the first run. It stays TAPPABLE on purpose: a tap re-checks and
+   * falls back to the explaining toast (and plays immediately if the run just landed).
+   */
+  private refreshOfficialButton(): void {
+    if (!this.officialBtn) return;
+    const ready = this.officialRunReady;
+    this.officialBtn.container.setAlpha(ready ? 1 : 0.45);
+    if (ready) this.officialBtn.txt.setFontSize(13).setText('🏆 OFFICIAL');
+    else this.officialBtn.txt.setFontSize(11).setText(`🏆 OFFICIAL\nfirst run ${this.countdownHM()}`);
+  }
+
   /** "2026-07-14" → "Jul 14", to label a replay with the day it ran. */
   private dayLabel(dayKey: string): string {
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -685,6 +734,7 @@ export class MachineSim extends Scene {
     const sec = Math.floor(remainMs / 1000);
     if (sec === this.lastBannerSec) return; // once per second
     this.lastBannerSec = sec;
+    this.refreshOfficialButton(); // same once-a-second tick keeps its countdown live
 
     const cd = this.countdownText();
 
@@ -1242,6 +1292,10 @@ export class MachineSim extends Scene {
       const data = (await res.json()) as OfficialRunResult;
 
       if (data.status === 'none') {
+        // The button is already greyed for this; the toast is the fallback for a
+        // tap on it (and this tap just re-checked, so a landed run would play).
+        this.officialRunReady = false;
+        this.refreshOfficialButton();
         const cd = this.countdownText();
         this.showToast(
           cd === '—'
@@ -1251,6 +1305,8 @@ export class MachineSim extends Scene {
         SFX.refuse(); // nothing to play — gentle "not yet"
         return;
       }
+      this.officialRunReady = true; // a stored run exists — un-grey the button
+      this.refreshOfficialButton();
 
       // Staleness: the official run is a frozen snapshot; if the live board has a
       // different part count, say so instead of looking like broken physics.
@@ -1717,6 +1773,9 @@ export class MachineSim extends Scene {
     this.officialBtn = this.makeButton('🏆 OFFICIAL', 132, ACTION_H - 6, 0x8a5cff, () => void this.runOfficial());
     this.testBtn.container.setDepth(DEPTH_ACTION);
     this.officialBtn.container.setDepth(DEPTH_ACTION);
+    // Start greyed: assume nothing to replay until the availability check says
+    // otherwise, so we never invite a tap that can only fail.
+    this.refreshOfficialButton();
   }
 
   /**
@@ -1907,7 +1966,7 @@ export class MachineSim extends Scene {
     container.on('pointerup', () => press(false));
     container.on('pointerout', () => press(false));
     this.buttons.push(container);
-    return { container, bg, darken };
+    return { container, bg, darken, txt };
   }
 
   /**
@@ -2282,4 +2341,6 @@ type Btn = {
   container: Phaser.GameObjects.Container;
   bg: Phaser.GameObjects.Graphics;
   darken: Phaser.GameObjects.Graphics;
+  /** The label, exposed so a button can carry live text (see refreshOfficialButton). */
+  txt: Phaser.GameObjects.Text;
 };
