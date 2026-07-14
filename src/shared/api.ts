@@ -18,16 +18,23 @@ export type DecrementResponse = {
 };
 
 // --- Official daily run (determinism fallback) ---------------------------
-// The official run is simulated ONCE (server-side), its keyframe trajectory
+// The official run is simulated ONCE by the daily job, its keyframe trajectory
 // stored in Redis, and every client plays back those exact keyframes. This
 // guarantees an identical run for all viewers regardless of device/browser,
 // sidestepping cross-platform floating-point non-determinism.
+//
+// OFFICIAL is playback-ONLY: the endpoint never simulates on demand. A fresh
+// on-press simulation would be indistinguishable from TEST RUN and reads as a
+// bug — so with no stored run the client is told `status: "none"` and shows
+// "the first run is tonight" instead.
 
 import type { Keyframe, SimOutcome } from "./sim/types";
 import type { PlacedPart } from "./placement";
 
+/** A stored official run, ready to replay. */
 export type OfficialRunResponse = {
   type: "official-run";
+  status: "ok";
   postId: string;
   /** UTC day this run was simulated for (labels the replay). */
   day: string;
@@ -40,11 +47,24 @@ export type OfficialRunResponse = {
   /** Board size (placed-part count) this run was simulated against — for staleness. */
   partCount: number;
   /** Level-geometry revision this run was simulated against; a mismatch with the
-   *  current GEOMETRY_REVISION invalidates the cache (recompute, don't replay). */
+   *  current GEOMETRY_REVISION means it must NOT be replayed (see NoOfficialRun). */
   geomVersion: number;
-  /** true if served from Redis, false if simulated fresh on this request. */
+  /** true if served from Redis (always, now that on-demand sim is gone). */
   cached: boolean;
 };
+
+/**
+ * Nothing to replay yet: the daily job hasn't run for this post/level, or the
+ * stored run was simulated against older geometry (self-heal — it is discarded
+ * rather than replayed on a board it no longer matches). Either way the client
+ * says "first run tonight"; it never simulates one itself.
+ */
+export type NoOfficialRunResponse = {
+  type: "official-run";
+  status: "none";
+};
+
+export type OfficialRunResult = OfficialRunResponse | NoOfficialRunResponse;
 
 // --- Daily run report ----------------------------------------------------
 

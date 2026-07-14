@@ -91,8 +91,13 @@ highlights what broke and who placed it.
   `path:{post}:{day}`, `official-run:{post}`. Points/portals reset daily;
   parts accumulate. `getAllParts()` unions all indexed days.
 - Endpoints (`src/server/routes`): GET /api/machine-state, /api/official-run,
-  /api/daily-report; POST /api/place-part; dev POST /api/dev/{reset-points,
-  clear-board}. Scheduler task `daily-run` (00:00 UTC) → POST
+  /api/daily-report; POST /api/place-part. /api/official-run is PLAYBACK-ONLY —
+  it hands back the stored run or `{status:'none'}`, and NEVER simulates on
+  demand (an on-press sim of the live board is indistinguishable from TEST RUN
+  and reads as a bug). `simulateOfficial` is called from exactly ONE place: the
+  daily job. Stale stored runs (old format, or geomVersion ≠ current) are
+  DISCARDED, not re-simulated — the next daily job writes a fresh one.
+  Scheduler task `daily-run` (00:00 UTC) → POST
   /internal/cron/daily-run runs the daily cycle (src/server/core/dailyRun.ts:
   freeze → sim → Golden Cog/Wrench → report + comment → level-up on solve;
   every side effect idempotent). Menu: post-create + dev reset/clear/force-run.

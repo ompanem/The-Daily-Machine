@@ -21,7 +21,7 @@ import { validatePlacement, type PlacementContext } from '../../shared/economy';
 import type {
   MachineStateResponse,
   MachineVersionResponse,
-  OfficialRunResponse,
+  OfficialRunResult,
   PlacePartRequest,
   PlacePartResponse,
   DailyReportResponse,
@@ -663,6 +663,22 @@ export class MachineSim extends Scene {
     this.updateBanner();
   }
 
+  /** HH:MM:SS until the next official run, or '—' before nextRunUtc is known. */
+  private countdownText(): string {
+    if (!this.nextRunUtc) return '—';
+    const sec = Math.floor(Math.max(0, this.nextRunUtc - Date.now()) / 1000);
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    return `${pad(Math.floor(sec / 3600))}:${pad(Math.floor((sec % 3600) / 60))}:${pad(sec % 60)}`;
+  }
+
+  /** "2026-07-14" → "Jul 14", to label a replay with the day it ran. */
+  private dayLabel(dayKey: string): string {
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const [, m, d] = dayKey.split('-').map(Number);
+    const month = m !== undefined ? MONTHS[m - 1] : undefined;
+    return month && d !== undefined ? `${month} ${d}` : dayKey; // fall back to the raw key
+  }
+
   /** Outcome summary + live countdown to the next official run. */
   private updateBanner(): void {
     const remainMs = Math.max(0, this.nextRunUtc - Date.now());
@@ -670,9 +686,7 @@ export class MachineSim extends Scene {
     if (sec === this.lastBannerSec) return; // once per second
     this.lastBannerSec = sec;
 
-    const cd = this.nextRunUtc
-      ? `${String(Math.floor(sec / 3600)).padStart(2, '0')}:${String(Math.floor((sec % 3600) / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
-      : '—';
+    const cd = this.countdownText();
 
     // Pre-first-run folds the countdown into the phrase; run states append it —
     // all three fit a 375px line (worst case ≈ "Lv 12 · 1234u to goal ▼ · next 23:59:59").
@@ -1214,20 +1228,39 @@ export class MachineSim extends Scene {
     this.startPlayback(result.keyframes, result.outcome);
   }
 
+  /**
+   * OFFICIAL plays back the STORED run from a completed daily job — it never
+   * simulates. On a fresh board (or when a stored run was discarded for older
+   * geometry) there is nothing to replay, so we say when the first run lands
+   * rather than fresh-simulating, which would just be TEST RUN wearing a hat.
+   */
   private async runOfficial(): Promise<void> {
     this.showToast('loading the official run…');
     try {
       const res = await this.timedFetch('/api/official-run');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = (await res.json()) as OfficialRunResponse;
+      const data = (await res.json()) as OfficialRunResult;
+
+      if (data.status === 'none') {
+        const cd = this.countdownText();
+        this.showToast(
+          cd === '—'
+            ? 'no official run yet — the first run is tonight at midnight UTC'
+            : `no official run yet — the first run is tonight, in ${cd}`
+        );
+        SFX.refuse(); // nothing to play — gentle "not yet"
+        return;
+      }
+
       // Staleness: the official run is a frozen snapshot; if the live board has a
       // different part count, say so instead of looking like broken physics.
       const liveCount = this.state?.parts.length ?? 0;
       const stale = data.partCount !== liveCount;
+      const label = `official run · ${this.dayLabel(data.day)}`;
       this.showToast(
         stale
-          ? `official run from ${data.day} — the board has changed since; tap ▶ TEST RUN to see it live`
-          : `official run (${data.day}) — ${this.outcomeLabel(data.outcome)}`
+          ? `${label} — the board has changed since; tap ▶ TEST RUN to see it live`
+          : `${label} — ${this.outcomeLabel(data.outcome)}`
       );
       this.startPlayback(data.keyframes, data.outcome);
     } catch (err) {

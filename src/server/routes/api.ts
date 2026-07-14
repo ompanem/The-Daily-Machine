@@ -5,6 +5,7 @@ import type {
   IncrementResponse,
   InitResponse,
   OfficialRunResponse,
+  OfficialRunResult,
   PlacePartRequest,
   PlacePartResponse,
   MachineStateResponse,
@@ -12,7 +13,7 @@ import type {
   DailyReportResponse,
   SoundPrefResponse,
 } from '../../shared/api';
-import { getReport, officialRunRecord, simulateOfficial } from '../core/dailyRun';
+import { getReport } from '../core/dailyRun';
 import { previousUtcDayKey } from '../../shared/day';
 import { findOverlappingPart, validatePlacement } from '../../shared/economy';
 import type { PlaceablePartType } from '../../shared/catalog';
@@ -117,11 +118,15 @@ api.post('/decrement', async (c) => {
 });
 
 /**
- * The official daily run. Simulated ONCE server-side, cached in Redis, then
- * replayed identically by every client — the fallback for Matter.js not being
- * bit-identical across devices. (The scheduler that freezes the day's parts
- * and triggers this is a later step; this endpoint is the storage + playback
- * half, so a client can already fetch a stable, shared trajectory.)
+ * The official daily run — PLAYBACK ONLY. It is simulated once by the daily job
+ * (see dailyRun.ts) and stored; this endpoint only ever hands back that stored
+ * trajectory, so every client replays identical keyframes (Matter.js is not
+ * bit-identical across devices).
+ *
+ * It deliberately does NOT simulate on demand. Doing so on a fresh board would
+ * produce a live sim of the current parts — indistinguishable from TEST RUN, and
+ * it reads as a bug. With nothing valid stored we return `status: "none"` and the
+ * client says "the first run is tonight".
  */
 api.get('/official-run', async (c) => {
   const { postId } = context;
@@ -132,31 +137,25 @@ api.get('/official-run', async (c) => {
     );
   }
 
-  const key = officialRunKey(postId);
-
-  const stored = await redis.get(key);
+  const stored = await redis.get(officialRunKey(postId));
   if (stored) {
     const run = JSON.parse(stored) as Partial<Omit<OfficialRunResponse, 'cached'>>;
-    // Serve the cache only if it's the NEW format (has day + partCount) AND was
+    // Replay only a run that is the NEW format (has day + partCount) AND was
     // simulated against the CURRENT level geometry. Runs from the old buggy code
-    // lack these fields; runs from a prior GEOMETRY_REVISION (e.g. Level 1 before
-    // its seed ramp was removed) would replay the marble bouncing off terrain
-    // that's no longer drawn — both fall through and recompute so they self-heal.
+    // lack these fields; runs from a prior GEOMETRY_REVISION (e.g. before the goal
+    // moved) would show the marble bouncing off terrain that is no longer drawn.
+    // Those are DISCARDED — the geomVersion self-heal — not re-simulated: the next
+    // daily job writes a fresh one against current geometry.
     if (run.day && run.partCount !== undefined && run.keyframes && run.geomVersion === GEOMETRY_REVISION) {
-      return c.json<OfficialRunResponse>({ ...(run as Omit<OfficialRunResponse, 'cached'>), cached: true });
+      return c.json<OfficialRunResult>({
+        ...(run as Omit<OfficialRunResponse, 'cached'>),
+        status: 'ok',
+        cached: true,
+      });
     }
   }
 
-  // No stored run yet (before the first daily job): simulate the CURRENT board
-  // via the SAME authoritative path the daily job uses — level scaffolding +
-  // every placed part — never the empty default level. Cache it so all viewers
-  // replay identical keyframes.
-  const day = utcDayKey();
-  const { result, placed } = await simulateOfficial(postId, day);
-  const run = officialRunRecord(postId, day, result, placed.length);
-  await redis.set(key, JSON.stringify(run));
-
-  return c.json<OfficialRunResponse>({ ...run, cached: false });
+  return c.json<OfficialRunResult>({ type: 'official-run', status: 'none' });
 });
 
 /** Latest daily run report (today's if it has run, else yesterday's) + next run time. */
