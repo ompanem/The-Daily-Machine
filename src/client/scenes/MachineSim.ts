@@ -1241,24 +1241,6 @@ export class MachineSim extends Scene {
   // simulation / playback
   // ======================================================================
 
-  /** The live ghost as a PlacedPart (test runs only), or null. */
-  private ghostAsPlaced(): PlacedPart | null {
-    const g = this.machine.ghost;
-    if (!g) return null;
-    return {
-      id: 'ghost',
-      type: g.type,
-      x: g.x,
-      y: g.y,
-      rotation: g.rotation,
-      authorUserId: 'me',
-      authorUsername: 'me',
-      placedDay: this.state?.day ?? 'preview',
-      ...(g.x2 !== undefined ? { x2: g.x2 } : {}),
-      ...(g.y2 !== undefined ? { y2: g.y2 } : {}),
-    };
-  }
-
   /**
    * A private preview run of the CURRENT board (+ the ghost being placed). Uses
    * the SAME shared level/seed builders as the official run so a test run is a
@@ -1269,12 +1251,14 @@ export class MachineSim extends Scene {
   private runLocalTest(): void {
     const level = getLevel(this.state?.level ?? 1);
     const day = this.state?.day ?? 'preview';
+    // Simulates the BOARD — the level's terrain plus every CONFIRMED placed part
+    // (including yours, once committed). It deliberately does not fold in the
+    // un-confirmed ghost: that preview was broken in live testing and pulled.
     const result = simulate({
       seed: seedForDay(level.id, day),
-      level: buildRunLevel(level, this.state?.parts ?? [], this.ghostAsPlaced() ?? undefined),
+      level: buildRunLevel(level, this.state?.parts ?? []),
     });
-    const scope = this.machine.selected ? 'test run with your part' : 'test run';
-    this.showToast(`${scope} — ${this.outcomeLabel(result.outcome)}`);
+    this.showToast(`test run — ${this.outcomeLabel(result.outcome)}`);
     this.startPlayback(result.keyframes, result.outcome);
   }
 
