@@ -13,9 +13,9 @@ The nightly comment shows how far the marble got, which part helped the most (th
 
 1. Tap BUILD on the post
 2. Drag a part from the tray, rotate with the handle, and confirm the selection.
-3. TEST RUN simulates the machine as many times as you want
-4. Come back tomorrow for your next part
-5. OFFICIAL replays last night's run
+3. TEST RUN simulates the machine as many times as you want.
+4. Come back tomorrow for your next part.
+5. OFFICIAL replays last night's run.
 
 ## Technical notes
 Stack is Devvit Web, Phaser, Hono, Redis, and TypeScript. 82 unit tests.  All the art and sound are generated in code, so there are no asset files in the repo.
@@ -32,5 +32,3 @@ Add more parts like a gravity inversion block, portals, etc. so the machines can
 - App listing at https://developers.reddit.com/apps/the-daily-machine
 - Demo video [YouTube link]
 
-Built solo in 8 days during the submission period for the Reddit Games
-with a Hook hackathon, July 2026.
