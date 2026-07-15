@@ -28,9 +28,9 @@ Add more parts like a gravity inversion block, portals, etc. so the machines can
 
 ## Links
 
-- Play it here [demo post link]
+- Play it here [https://www.reddit.com/r/TheDailyMachine/]
 - App listing at https://developers.reddit.com/apps/the-daily-machine
-- Demo video [YouTube link]
+- Demo video [https://www.youtube.com/watch?v=3ujaHPJmD4Y]
 
 Built solo in 8 days during the submission period for the Reddit Games
 with a Hook hackathon, July 2026.
